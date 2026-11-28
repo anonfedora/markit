@@ -77,6 +77,10 @@ jobs:
           npx tsc
           npm run build
 
+      - name: Test frontend
+        working-directory: apps/desktop
+        run: npm run test
+
       - name: Build workspace
         run: cargo build --workspace --all-targets
 

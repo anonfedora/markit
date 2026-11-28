@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
-type Placement = { x: number; y: number; scale: number; opacity: number };
+export type Placement = { x: number; y: number; scale: number; opacity: number };
 
-type FontFamily = "Sans" | "Serif" | "Mono" | "Display" | "LibreFranklin" | "Raleway";
+export type FontFamily = "Sans" | "Serif" | "Mono" | "Display" | "LibreFranklin" | "Raleway";
 const FONT_OPTIONS: { value: FontFamily; label: string }[] = [
   { value: "Sans", label: "Sans (Roboto)" },
   { value: "Serif", label: "Serif (Merriweather)" },
@@ -25,7 +25,7 @@ type TextWatermark = {
 type WatermarkSource = { Image: string } | { Text: TextWatermark };
 type FontCapability = { family: FontFamily; bold: boolean; italic: boolean };
 
-function hexToRgb(hex: string): [number, number, number] {
+export function hexToRgb(hex: string): [number, number, number] {
   const h = hex.replace("#", "");
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
@@ -34,7 +34,7 @@ function hexToRgb(hex: string): [number, number, number] {
 // choice/styling, output folder, placement, quality). Deliberately
 // excludes per-run state (input files, statuses, summary) — those are
 // specific to one batch, not a standing preference.
-type PersistedSettings = {
+export type PersistedSettings = {
   watermarkMode: "image" | "text";
   watermark: string | null;
   text: string;
@@ -47,9 +47,9 @@ type PersistedSettings = {
   jpegQuality: number;
 };
 
-const SETTINGS_KEY = "markit:settings:v1";
+export const SETTINGS_KEY = "markit:settings:v1";
 
-function loadSettings(): Partial<PersistedSettings> {
+export function loadSettings(): Partial<PersistedSettings> {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     return raw ? JSON.parse(raw) : {};
@@ -88,16 +88,16 @@ type FileStatus =
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp"]);
 
-function fileName(path: string) {
+export function fileName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-function isImage(path: string) {
+export function isImage(path: string) {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return IMAGE_EXT.has(ext);
 }
 
-function clamp(n: number, min: number, max: number) {
+export function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
@@ -539,7 +539,7 @@ export default function App() {
                 <textarea
                   value={text}
                   onChange={(e) => setText(e.target.value)}
-                  placeholder="© Your name 2024"
+                  placeholder="© Your name 2027"
                   rows={2}
                   className="rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2 text-sm placeholder:text-neutral-600 resize-none"
                 />
