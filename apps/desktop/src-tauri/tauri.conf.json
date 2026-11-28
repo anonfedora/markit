@@ -31,9 +31,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/ffmpeg", "binaries/ffprobe"],
-    "resources": {
-      "binaries/lib/*": "lib/"
-    }
+    "externalBin": ["binaries/ffmpeg", "binaries/ffprobe"]
   }
 }
