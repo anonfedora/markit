@@ -1,0 +1,4 @@
+# Sidecar binaries are machine-local (staged by scripts/fetch-ffmpeg.sh or
+# a CI step) — never commit them. See that script for licensing notes.
+*
+!.gitignore

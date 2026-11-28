@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Stages ffmpeg/ffprobe as Tauri sidecar binaries for LOCAL development, by
+# copying whatever `ffmpeg`/`ffprobe` are already on PATH into
+# apps/desktop/src-tauri/binaries/ under the naming convention Tauri's
+# bundler expects: <name>-<target-triple>[.exe]
+#
+# This is NOT how you should source binaries for CI/release builds across
+# platforms you aren't currently running on — see the per-OS notes below.
+#
+# NOTE (licensing): most prebuilt ffmpeg binaries, including Homebrew's and
+# the ones linked below, are built with --enable-gpl --enable-libx264. If
+# you ship this binary in a distributed installer, that carries GPL
+# redistribution obligations (license text + a source offer) for the
+# ffmpeg binary itself. Not yet addressed in this repo — handle before any
+# public release. See docs/THIRD-PARTY-NOTICES.md.
+#
+# CI / other platforms:
+#   - Linux (x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu):
+#       static builds from https://github.com/BtbN/FFmpeg-Builds/releases
+#   - Windows (x86_64-pc-windows-msvc):
+#       builds from https://www.gyan.dev/ffmpeg/builds/ or the BtbN releases above
+#   - macOS (x86_64-apple-darwin / aarch64-apple-darwin):
+#       `brew install ffmpeg` on a runner matching the target arch, then
+#       copy from `$(brew --prefix)/bin`, as this script does locally.
+
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/apps/desktop/src-tauri/binaries"
+mkdir -p "$BIN_DIR"
+
+TRIPLE="$(rustc -vV | awk '/^host:/ { print $2 }')"
+if [ -z "$TRIPLE" ]; then
+  echo "error: could not determine the current Rust target triple (is rustc on PATH?)" >&2
+  exit 1
+fi
+
+SUFFIX=""
+case "$TRIPLE" in
+  *windows*) SUFFIX=".exe" ;;
+esac
+
+DEST_PATHS=()
+for name in ffmpeg ffprobe; do
+  src="$(command -v "$name" || true)"
+  if [ -z "$src" ]; then
+    echo "error: '$name' not found on PATH. Install it first (e.g. \`brew install ffmpeg\`)." >&2
+    exit 1
+  fi
+  dest="$BIN_DIR/${name}-${TRIPLE}${SUFFIX}"
+  cp "$(readlink -f "$src" 2>/dev/null || greadlink -f "$src" 2>/dev/null || echo "$src")" "$dest" 2>/dev/null || cp "$src" "$dest"
+  chmod +x "$dest"
+  DEST_PATHS+=("$dest")
+  echo "staged $dest  (from $src)"
+done
+
+case "$TRIPLE" in
+  *apple-darwin*)
+    # Homebrew's ffmpeg dynamically links ~20-40 .dylib files at absolute
+    # /opt/homebrew/... paths — copying just the executable produces a
+    # binary that only runs on THIS machine. dylibbundler collects the
+    # dependency tree next to the binary and rewrites its load paths to be
+    # self-contained, so the result actually survives being shipped.
+    if ! command -v dylibbundler >/dev/null; then
+      echo "error: dylibbundler not found. Install it: brew install dylibbundler" >&2
+      exit 1
+    fi
+    LIB_DIR="$BIN_DIR/lib"
+    args=(-od -b -d "$LIB_DIR" -p '@executable_path/../Resources/lib/')
+    for dest in "${DEST_PATHS[@]}"; do
+      args+=(-x "$dest")
+    done
+    dylibbundler "${args[@]}" >/dev/null
+    echo "bundled $(ls "$LIB_DIR" | wc -l | tr -d ' ') dylib(s) into $LIB_DIR"
+    ;;
+esac
+
+echo
+echo "Done. These are gitignored (apps/desktop/src-tauri/binaries/*) and"
+echo "machine-local — re-run this script on each machine/CI runner that"
+echo "builds the app."

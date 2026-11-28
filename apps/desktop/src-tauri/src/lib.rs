@@ -10,6 +10,28 @@ const IMAGE_VIDEO_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "mp4", "mov", "mkv", "avi", "webm", "m4v",
 ];
 
+/// Resolves a bundled sidecar binary (declared under `bundle.externalBin`
+/// in tauri.conf.json). Tauri's build script copies the
+/// `<name>-<target-triple>[.exe]` file next to the compiled app executable,
+/// stripping the triple suffix — so the sidecar always lives alongside
+/// `current_exe()`, in both `tauri dev` and a bundled release build.
+///
+/// Falls back to a bare PATH lookup (e.g. a contributor who hasn't run
+/// `scripts/fetch-ffmpeg.sh` yet) so local development isn't blocked on it.
+fn sidecar_or_path(name: &str) -> String {
+    let filename = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(&filename)))
+        .filter(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string())
+}
+
 #[tauri::command]
 async fn pick_watermark(app: AppHandle) -> Option<String> {
     app.dialog()
@@ -65,7 +87,10 @@ async fn run_batch(
         },
         output_dir: PathBuf::from(output_dir),
         jpeg_quality,
-        ffmpeg: Ffmpeg::default(),
+        ffmpeg: Ffmpeg {
+            ffmpeg_bin: sidecar_or_path("ffmpeg"),
+            ffprobe_bin: sidecar_or_path("ffprobe"),
+        },
         ..BatchConfig::default()
     };
 
