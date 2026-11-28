@@ -1,8 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type Placement = { x: number; y: number; scale: number; opacity: number };
+
+type FontFamily = "Sans" | "Serif" | "Mono" | "Display" | "LibreFranklin" | "Raleway";
+const FONT_OPTIONS: { value: FontFamily; label: string }[] = [
+  { value: "Sans", label: "Sans (Roboto)" },
+  { value: "Serif", label: "Serif (Merriweather)" },
+  { value: "Mono", label: "Mono (Roboto Mono)" },
+  { value: "Display", label: "Display (Abril Fatface)" },
+  { value: "LibreFranklin", label: "Sans (Libre Franklin)" },
+  { value: "Raleway", label: "Sans (Raleway)" },
+];
+
+type TextWatermark = {
+  text: string;
+  family: FontFamily;
+  bold: boolean;
+  italic: boolean;
+  color: [number, number, number];
+};
+type WatermarkSource = { Image: string } | { Text: TextWatermark };
+
+function hexToRgb(hex: string): [number, number, number] {
+  const h = hex.replace("#", "");
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
 
 type JobEvent =
   | { type: "Started"; path: string }
@@ -63,8 +87,49 @@ function useImagePreview(path: string | null) {
   return url;
 }
 
+// Debounced data: URL preview for a text watermark, re-rendered via the
+// Rust-side `render_text_preview` command whenever any styling changes.
+function useTextPreview(
+  text: string,
+  family: FontFamily,
+  bold: boolean,
+  italic: boolean,
+  color: [number, number, number],
+) {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!text.trim()) {
+      setUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const handle = setTimeout(() => {
+      invoke<string>("render_text_preview", { watermark: { text, family, bold, italic, color } })
+        .then((dataUrl) => {
+          if (!cancelled) setUrl(dataUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setUrl(null);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(handle);
+    };
+  }, [text, family, bold, italic, color]);
+
+  return url;
+}
+
 export default function App() {
+  const [watermarkMode, setWatermarkMode] = useState<"image" | "text">("image");
   const [watermark, setWatermark] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [family, setFamily] = useState<FontFamily>("Sans");
+  const [bold, setBold] = useState(false);
+  const [italic, setItalic] = useState(false);
+  const [textColorHex, setTextColorHex] = useState("#ffffff");
   const [inputs, setInputs] = useState<string[]>([]);
   const [outputDir, setOutputDir] = useState<string | null>(null);
   const [placement, setPlacement] = useState<Placement>({ x: 0.5, y: 0.92, scale: 0.18, opacity: 1 });
@@ -96,7 +161,10 @@ export default function App() {
 
   const previewSample = inputs.find(isImage) ?? null;
   const samplePreviewUrl = useImagePreview(previewSample);
-  const watermarkPreviewUrl = useImagePreview(watermark);
+  const imageWatermarkPreviewUrl = useImagePreview(watermark);
+  const textColor = useMemo(() => hexToRgb(textColorHex), [textColorHex]);
+  const textWatermarkPreviewUrl = useTextPreview(text, family, bold, italic, textColor);
+  const overlayPreviewUrl = watermarkMode === "image" ? imageWatermarkPreviewUrl : textWatermarkPreviewUrl;
 
   const pickWatermark = useCallback(async () => {
     const path = await invoke<string | null>("pick_watermark");
@@ -142,15 +210,21 @@ export default function App() {
     [moveTo],
   );
 
+  const hasWatermark = watermarkMode === "image" ? Boolean(watermark) : text.trim().length > 0;
+
   const run = useCallback(async () => {
-    if (!watermark || !outputDir || inputs.length === 0) return;
+    if (!hasWatermark || !outputDir || inputs.length === 0) return;
+    const watermarkSource: WatermarkSource =
+      watermarkMode === "image"
+        ? { Image: watermark as string }
+        : { Text: { text, family, bold, italic, color: textColor } };
     setRunning(true);
     setSummary(null);
     setStatuses(Object.fromEntries(inputs.map((p) => [p, { status: "queued" as const }])));
     try {
       const result = await invoke<BatchSummary>("run_batch", {
         inputs,
-        watermark,
+        watermark: watermarkSource,
         outputDir,
         placement,
         jpegQuality,
@@ -159,9 +233,22 @@ export default function App() {
     } finally {
       setRunning(false);
     }
-  }, [watermark, outputDir, inputs, placement, jpegQuality]);
+  }, [
+    hasWatermark,
+    watermarkMode,
+    watermark,
+    text,
+    family,
+    bold,
+    italic,
+    textColor,
+    outputDir,
+    inputs,
+    placement,
+    jpegQuality,
+  ]);
 
-  const canRun = Boolean(watermark && outputDir && inputs.length > 0 && !running);
+  const canRun = Boolean(hasWatermark && outputDir && inputs.length > 0 && !running);
 
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 p-6 flex flex-col gap-6">
@@ -200,9 +287,9 @@ export default function App() {
                     : "First selected file is a video — preview shows placement only"}
               </div>
             )}
-            {watermarkPreviewUrl && (
+            {overlayPreviewUrl && (
               <img
-                src={watermarkPreviewUrl}
+                src={overlayPreviewUrl}
                 onPointerDown={onWatermarkPointerDown}
                 draggable={false}
                 className="absolute cursor-move"
@@ -255,7 +342,74 @@ export default function App() {
         </section>
 
         <aside className="flex flex-col gap-4 min-h-0">
-          <Picker label="Watermark logo (PNG, transparent)" value={watermark} onPick={pickWatermark} />
+          <div className="flex flex-col gap-2">
+            <span className="text-xs uppercase tracking-wide text-neutral-500">Watermark</span>
+            <div className="flex rounded-md border border-neutral-800 overflow-hidden text-sm">
+              <button
+                onClick={() => setWatermarkMode("image")}
+                className={`flex-1 py-1.5 ${watermarkMode === "image" ? "bg-blue-600" : "bg-neutral-900 text-neutral-400"}`}
+              >
+                Image logo
+              </button>
+              <button
+                onClick={() => setWatermarkMode("text")}
+                className={`flex-1 py-1.5 ${watermarkMode === "text" ? "bg-blue-600" : "bg-neutral-900 text-neutral-400"}`}
+              >
+                Text
+              </button>
+            </div>
+
+            {watermarkMode === "image" ? (
+              <Picker label="PNG, transparent background" value={watermark} onPick={pickWatermark} />
+            ) : (
+              <div className="flex flex-col gap-2">
+                <textarea
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="© Your name 2024"
+                  rows={2}
+                  className="rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2 text-sm placeholder:text-neutral-600 resize-none"
+                />
+                <div className="flex gap-2">
+                  <select
+                    value={family}
+                    onChange={(e) => setFamily(e.target.value as FontFamily)}
+                    className="flex-1 rounded-md border border-neutral-800 bg-neutral-900 px-2 py-1.5 text-sm"
+                  >
+                    {FONT_OPTIONS.map((f) => (
+                      <option key={f.value} value={f.value}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="color"
+                    value={textColorHex}
+                    onChange={(e) => setTextColorHex(e.target.value)}
+                    className="w-10 h-9 rounded-md border border-neutral-800 bg-neutral-900"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setBold((b) => !b)}
+                    className={`flex-1 rounded-md border py-1.5 text-sm font-bold ${
+                      bold ? "border-blue-500 bg-blue-600" : "border-neutral-800 bg-neutral-900 text-neutral-400"
+                    }`}
+                  >
+                    B
+                  </button>
+                  <button
+                    onClick={() => setItalic((i) => !i)}
+                    className={`flex-1 rounded-md border py-1.5 text-sm italic ${
+                      italic ? "border-blue-500 bg-blue-600" : "border-neutral-800 bg-neutral-900 text-neutral-400"
+                    }`}
+                  >
+                    I
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
           <Picker
             label={`Input files${inputs.length ? ` (${inputs.length} selected)` : ""}`}
             value={inputs[0] ?? null}

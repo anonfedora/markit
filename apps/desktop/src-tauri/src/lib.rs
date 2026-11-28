@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use markit_batch::{run_batch as run_batch_job, BatchConfig, BatchSummary, JobEvent};
-use markit_core::Placement;
+use markit_core::{Placement, TextWatermark, WatermarkSource};
 use markit_video::Ffmpeg;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_dialog::DialogExt;
@@ -11,6 +11,14 @@ use tauri_plugin_dialog::DialogExt;
 /// the frontend. Previews render in a few-hundred-pixel box, so there's no
 /// reason to ship a multi-megabyte original over IPC.
 const PREVIEW_MAX_DIMENSION: u32 = 1000;
+
+fn rgba_to_data_url(img: &image::RgbaImage) -> Result<String, String> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.get_ref());
+    Ok(format!("data:image/png;base64,{encoded}"))
+}
 
 /// Reads an image file and returns it as a `data:` URL, downscaled to fit
 /// within [`PREVIEW_MAX_DIMENSION`]. Used instead of Tauri's asset
@@ -29,13 +37,7 @@ pub fn image_preview_data_url(path: &Path) -> Result<String, String> {
     } else {
         img
     };
-
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    img.write_to(&mut bytes, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
-
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.get_ref());
-    Ok(format!("data:image/png;base64,{encoded}"))
+    rgba_to_data_url(&img.to_rgba8())
 }
 
 const IMAGE_VIDEO_EXTS: &[&str] = &[
@@ -83,14 +85,14 @@ pub fn sidecar_or_path(name: &str) -> String {
 /// so it's callable (and testable) without a live `AppHandle`.
 pub fn run_batch_sync(
     inputs: Vec<PathBuf>,
-    watermark: PathBuf,
+    watermark: WatermarkSource,
     output_dir: PathBuf,
     placement: Placement,
     jpeg_quality: u8,
     on_event: impl Fn(JobEvent) + Send + Sync + 'static,
 ) -> Result<BatchSummary, String> {
     let config = BatchConfig {
-        watermark_path: watermark,
+        watermark,
         placement,
         output_dir,
         jpeg_quality,
@@ -130,6 +132,15 @@ async fn read_image_preview(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn render_text_preview(watermark: TextWatermark) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        rgba_to_data_url(&markit_core::render_text_watermark(&watermark))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn pick_output_dir(app: AppHandle) -> Option<String> {
     app.dialog()
         .file()
@@ -149,13 +160,12 @@ struct PlacementInput {
 async fn run_batch(
     app: AppHandle,
     inputs: Vec<String>,
-    watermark: String,
+    watermark: WatermarkSource,
     output_dir: String,
     placement: PlacementInput,
     jpeg_quality: u8,
 ) -> Result<BatchSummary, String> {
     let inputs: Vec<PathBuf> = inputs.into_iter().map(PathBuf::from).collect();
-    let watermark = PathBuf::from(watermark);
     let output_dir = PathBuf::from(output_dir);
     let placement = Placement {
         x_pct: placement.x,
@@ -190,6 +200,7 @@ pub fn run() {
             pick_inputs,
             pick_output_dir,
             read_image_preview,
+            render_text_preview,
             run_batch,
         ])
         .run(tauri::generate_context!())

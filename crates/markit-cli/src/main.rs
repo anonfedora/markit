@@ -1,8 +1,40 @@
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use markit_batch::{run_batch, BatchConfig, JobEvent};
-use markit_core::Placement;
+use markit_core::{FontFamily, Placement, TextWatermark, WatermarkSource};
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FontArg {
+    Sans,
+    Serif,
+    Mono,
+    Display,
+    LibreFranklin,
+    Raleway,
+}
+
+impl From<FontArg> for FontFamily {
+    fn from(f: FontArg) -> Self {
+        match f {
+            FontArg::Sans => FontFamily::Sans,
+            FontArg::Serif => FontFamily::Serif,
+            FontArg::Mono => FontFamily::Mono,
+            FontArg::Display => FontFamily::Display,
+            FontArg::LibreFranklin => FontFamily::LibreFranklin,
+            FontArg::Raleway => FontFamily::Raleway,
+        }
+    }
+}
+
+fn parse_hex_color(s: &str) -> Result<[u8; 3], String> {
+    let s = s.trim_start_matches('#');
+    if s.len() != 6 {
+        return Err(format!("color must be 6 hex digits (e.g. ffffff), got {s:?}"));
+    }
+    let byte = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string());
+    Ok([byte(0)?, byte(2)?, byte(4)?])
+}
 
 /// Batch watermark images and videos.
 #[derive(Parser, Debug)]
@@ -12,9 +44,30 @@ struct Args {
     #[arg(long)]
     input: PathBuf,
 
-    /// PNG logo with a transparent background.
+    /// PNG logo with a transparent background. Mutually exclusive with --text.
+    #[arg(long, conflicts_with = "text")]
+    watermark: Option<PathBuf>,
+
+    /// Render this text as the watermark instead of an image logo. Use \n
+    /// for multiple lines.
+    #[arg(long, conflicts_with = "watermark")]
+    text: Option<String>,
+
+    /// Font for --text (ignored otherwise).
+    #[arg(long, value_enum, default_value_t = FontArg::Sans)]
+    font: FontArg,
+
+    /// Use the bold weight, where the font has one (ignored without --text).
     #[arg(long)]
-    watermark: PathBuf,
+    bold: bool,
+
+    /// Use the italic style, where the font has one (ignored without --text).
+    #[arg(long)]
+    italic: bool,
+
+    /// Text color as a hex RGB string, e.g. ffffff (ignored without --text).
+    #[arg(long, default_value = "ffffff")]
+    color: String,
 
     /// Directory to write watermarked files into.
     #[arg(long)]
@@ -61,8 +114,30 @@ fn main() {
         std::process::exit(1);
     }
 
+    let watermark = match (args.watermark, args.text) {
+        (Some(path), None) => WatermarkSource::Image(path),
+        (None, Some(text)) => {
+            let color = parse_hex_color(&args.color).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+            WatermarkSource::Text(TextWatermark {
+                text,
+                family: args.font.into(),
+                bold: args.bold,
+                italic: args.italic,
+                color,
+            })
+        }
+        (Some(_), Some(_)) => unreachable!("clap's conflicts_with prevents both being set"),
+        (None, None) => {
+            eprintln!("either --watermark <path> or --text <string> is required");
+            std::process::exit(1);
+        }
+    };
+
     let config = BatchConfig {
-        watermark_path: args.watermark,
+        watermark,
         placement: Placement {
             x_pct: args.x,
             y_pct: args.y,

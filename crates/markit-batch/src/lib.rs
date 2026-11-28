@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use markit_core::Placement;
+use markit_core::{Placement, WatermarkSource};
 use markit_video::Ffmpeg;
 use rayon::ThreadPoolBuilder;
 use serde::Serialize;
@@ -33,7 +33,7 @@ pub fn classify(path: &Path) -> Option<MediaKind> {
 
 #[derive(Debug, Clone)]
 pub struct BatchConfig {
-    pub watermark_path: PathBuf,
+    pub watermark: WatermarkSource,
     pub placement: Placement,
     pub output_dir: PathBuf,
     pub jpeg_quality: u8,
@@ -47,7 +47,7 @@ pub struct BatchConfig {
 impl Default for BatchConfig {
     fn default() -> Self {
         Self {
-            watermark_path: PathBuf::new(),
+            watermark: WatermarkSource::Image(PathBuf::new()),
             placement: Placement::default(),
             output_dir: PathBuf::new(),
             jpeg_quality: markit_core::DEFAULT_JPEG_QUALITY,
@@ -93,7 +93,7 @@ pub fn run_batch(
     std::fs::create_dir_all(&config.output_dir).map_err(|e| e.to_string())?;
 
     let watermark =
-        Arc::new(markit_core::load_watermark(&config.watermark_path).map_err(|e| e.to_string())?);
+        Arc::new(markit_core::load_watermark_image(&config.watermark).map_err(|e| e.to_string())?);
     let on_event = Arc::new(on_event);
 
     let mut images = Vec::new();

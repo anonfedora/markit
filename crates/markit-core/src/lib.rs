@@ -11,6 +11,9 @@ use image::{
 };
 use serde::{Deserialize, Serialize};
 
+mod text;
+pub use text::{render_text_watermark, FontFamily, TextWatermark};
+
 #[derive(Debug, thiserror::Error)]
 pub enum MarkitError {
     #[error("image error: {0}")]
@@ -52,6 +55,23 @@ pub const DEFAULT_JPEG_QUALITY: u8 = 95;
 
 pub fn load_watermark(path: &Path) -> Result<RgbaImage, MarkitError> {
     Ok(image::open(path)?.to_rgba8())
+}
+
+/// Where the watermark overlay comes from. A batch run resolves this once
+/// into an [`RgbaImage`] via [`load_watermark_image`], then feeds that same
+/// bitmap through [`composite`] (and, for video, writes it out as a PNG for
+/// ffmpeg's overlay filter) regardless of which variant produced it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WatermarkSource {
+    Image(std::path::PathBuf),
+    Text(TextWatermark),
+}
+
+pub fn load_watermark_image(source: &WatermarkSource) -> Result<RgbaImage, MarkitError> {
+    match source {
+        WatermarkSource::Image(path) => load_watermark(path),
+        WatermarkSource::Text(text) => Ok(render_text_watermark(text)),
+    }
 }
 
 /// Composites `watermark` onto `base` in place, following `placement`.

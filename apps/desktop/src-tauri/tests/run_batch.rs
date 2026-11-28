@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use markit_batch::JobEvent;
-use markit_core::Placement;
+use markit_core::{Placement, WatermarkSource};
 use markit_desktop_lib::{run_batch_sync, sidecar_or_path};
 
 fn ffmpeg_available() -> bool {
@@ -124,7 +124,7 @@ fn run_batch_end_to_end_with_real_image_and_video() {
 
     let summary = run_batch_sync(
         vec![photo.clone(), clip.clone()],
-        logo,
+        WatermarkSource::Image(logo),
         out_dir.clone(),
         Placement {
             x_pct: 0.5,
@@ -151,4 +151,55 @@ fn run_batch_end_to_end_with_real_image_and_video() {
         .filter(|e| matches!(e, JobEvent::Done { .. }))
         .count();
     assert_eq!(done_count, 2, "expected a Done event per file: {events:?}");
+}
+
+#[test]
+fn run_batch_with_text_watermark() {
+    if !ffmpeg_available() {
+        eprintln!("skipping: no ffmpeg on PATH to generate test fixtures");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("in");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+
+    let photo = in_dir.join("photo.jpg");
+    run_ffmpeg(&[
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=teal:s=800x600",
+        "-frames:v",
+        "1",
+        photo.to_str().unwrap(),
+    ]);
+
+    let summary = run_batch_sync(
+        vec![photo.clone()],
+        WatermarkSource::Text(markit_core::TextWatermark {
+            text: "© Test\nSecond line".to_string(),
+            family: markit_core::FontFamily::Sans,
+            bold: true,
+            italic: false,
+            color: [255, 255, 255],
+        }),
+        out_dir.clone(),
+        Placement {
+            x_pct: 0.5,
+            y_pct: 0.85,
+            scale_pct: 0.4,
+            opacity: 0.9,
+        },
+        95,
+        |_| {},
+    )
+    .expect("batch should succeed");
+
+    assert_eq!(summary.succeeded, 1);
+    assert_eq!(probe_dims(&out_dir.join("photo.jpg")), (800, 600));
 }

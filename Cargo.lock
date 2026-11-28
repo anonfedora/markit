@@ -2646,6 +2646,7 @@ dependencies = [
 name = "markit-core"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "image",
  "imageproc",
  "serde",
