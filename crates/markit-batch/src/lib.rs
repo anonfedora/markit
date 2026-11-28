@@ -4,12 +4,38 @@
 //! progress per file via a callback.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use markit_core::{Placement, WatermarkSource};
 use markit_video::Ffmpeg;
 use rayon::ThreadPoolBuilder;
 use serde::Serialize;
+
+/// A shared flag that lets a caller stop a running batch early. Cloning
+/// shares the same underlying flag — hand one clone to [`run_batch`] and
+/// keep another to call [`CancelHandle::cancel`] from elsewhere (e.g. a
+/// button handler on a different thread).
+///
+/// Cancellation only stops files that haven't *started* yet — an in-flight
+/// ffmpeg transcode runs to completion rather than being killed mid-write,
+/// so a partially-written output file is never left behind.
+#[derive(Debug, Clone, Default)]
+pub struct CancelHandle(Arc<AtomicBool>);
+
+impl CancelHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
@@ -72,6 +98,7 @@ pub enum JobEvent {
     Done { path: PathBuf, output_path: PathBuf },
     Failed { path: PathBuf, error: String },
     Skipped { path: PathBuf, reason: String },
+    Cancelled { path: PathBuf },
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -80,14 +107,18 @@ pub struct BatchSummary {
     pub succeeded: usize,
     pub failed: usize,
     pub skipped: usize,
+    pub cancelled: usize,
 }
 
 /// Runs the batch. `on_event` is called from worker threads (images and
 /// videos are processed on separate thread pools, each internally
-/// parallel), so it must be `Send + Sync`.
+/// parallel), so it must be `Send + Sync`. Check `cancel.is_cancelled()`
+/// from another thread (e.g. a UI button) to stop processing further
+/// files; files already in flight still run to completion.
 pub fn run_batch(
     inputs: &[PathBuf],
     config: &BatchConfig,
+    cancel: CancelHandle,
     on_event: impl Fn(JobEvent) + Send + Sync + 'static,
 ) -> Result<BatchSummary, String> {
     std::fs::create_dir_all(&config.output_dir).map_err(|e| e.to_string())?;
@@ -116,6 +147,7 @@ pub fn run_batch(
     let total = images.len() + videos.len();
     let succeeded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cancelled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     if !images.is_empty() {
         let pool = ThreadPoolBuilder::new()
@@ -127,6 +159,8 @@ pub fn run_batch(
         let on_event = on_event.clone();
         let succeeded = succeeded.clone();
         let failed = failed.clone();
+        let cancelled = cancelled.clone();
+        let cancel = cancel.clone();
         let placement = config.placement;
         let jpeg_quality = config.jpeg_quality;
         let output_dir = config.output_dir.clone();
@@ -134,6 +168,11 @@ pub fn run_batch(
         pool.install(|| {
             use rayon::prelude::*;
             images.par_iter().for_each(|path| {
+                if cancel.is_cancelled() {
+                    cancelled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    on_event(JobEvent::Cancelled { path: path.clone() });
+                    return;
+                }
                 on_event(JobEvent::Started { path: path.clone() });
                 let output_path = output_dir.join(path.file_name().unwrap());
                 match markit_core::watermark_file(
@@ -177,6 +216,8 @@ pub fn run_batch(
         let on_event = on_event.clone();
         let succeeded = succeeded.clone();
         let failed = failed.clone();
+        let cancelled = cancelled.clone();
+        let cancel = cancel.clone();
         let placement = config.placement;
         let output_dir = config.output_dir.clone();
         let ffmpeg = config.ffmpeg.clone();
@@ -184,6 +225,11 @@ pub fn run_batch(
         pool.install(|| {
             use rayon::prelude::*;
             videos.par_iter().for_each(|path| {
+                if cancel.is_cancelled() {
+                    cancelled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    on_event(JobEvent::Cancelled { path: path.clone() });
+                    return;
+                }
                 on_event(JobEvent::Started { path: path.clone() });
                 let output_path = output_dir.join(path.file_name().unwrap());
                 let on_event_progress = on_event.clone();
@@ -227,6 +273,7 @@ pub fn run_batch(
         succeeded: succeeded.load(std::sync::atomic::Ordering::Relaxed),
         failed: failed.load(std::sync::atomic::Ordering::Relaxed),
         skipped,
+        cancelled: cancelled.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
@@ -239,5 +286,52 @@ mod tests {
         assert_eq!(classify(Path::new("a.PNG")), Some(MediaKind::Image));
         assert_eq!(classify(Path::new("a.mp4")), Some(MediaKind::Video));
         assert_eq!(classify(Path::new("a.txt")), None);
+    }
+
+    #[test]
+    fn cancelling_before_start_skips_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let logo = dir.path().join("logo.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 200]))
+            .save(&logo)
+            .unwrap();
+
+        let in_dir = dir.path().join("in");
+        std::fs::create_dir_all(&in_dir).unwrap();
+        let mut inputs = Vec::new();
+        for i in 0..3 {
+            let path = in_dir.join(format!("photo{i}.png"));
+            image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 20, 30, 255]))
+                .save(&path)
+                .unwrap();
+            inputs.push(path);
+        }
+
+        let config = BatchConfig {
+            watermark: WatermarkSource::Image(logo),
+            output_dir: dir.path().join("out"),
+            ..BatchConfig::default()
+        };
+
+        let cancel = CancelHandle::new();
+        cancel.cancel(); // cancel before any file starts
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_sink = events.clone();
+        let summary = run_batch(&inputs, &config, cancel, move |e| {
+            events_sink.lock().unwrap().push(e);
+        })
+        .unwrap();
+
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.succeeded, 0);
+        assert_eq!(summary.cancelled, 3);
+
+        let events = events.lock().unwrap();
+        assert!(events.iter().all(|e| matches!(e, JobEvent::Cancelled { .. })));
+        assert!(
+            !dir.path().join("out").join("photo0.png").exists(),
+            "cancelled file should never have been written"
+        );
     }
 }

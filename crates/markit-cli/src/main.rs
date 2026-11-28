@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use markit_batch::{run_batch, BatchConfig, JobEvent};
+use markit_batch::{run_batch, BatchConfig, CancelHandle, JobEvent};
 use markit_core::{FontFamily, Placement, TextWatermark, WatermarkSource};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -151,7 +151,7 @@ fn main() {
 
     println!("Processing {} file(s)...", inputs.len());
 
-    let summary = run_batch(&inputs, &config, |event| match event {
+    let summary = run_batch(&inputs, &config, CancelHandle::new(), |event| match event {
         JobEvent::Started { path } => println!("  started  {}", path.display()),
         JobEvent::Progress { path, fraction } => {
             println!("  progress {} {:.0}%", path.display(), fraction * 100.0)
@@ -161,13 +161,14 @@ fn main() {
         JobEvent::Skipped { path, reason } => {
             println!("  skipped  {} ({reason})", path.display())
         }
+        JobEvent::Cancelled { path } => println!("  cancelled {}", path.display()),
     });
 
     match summary {
         Ok(summary) => {
             println!(
-                "Done: {} succeeded, {} failed, {} skipped (of {} total).",
-                summary.succeeded, summary.failed, summary.skipped, summary.total
+                "Done: {} succeeded, {} failed, {} skipped, {} cancelled (of {} total).",
+                summary.succeeded, summary.failed, summary.skipped, summary.cancelled, summary.total
             );
             if summary.failed > 0 {
                 std::process::exit(1);

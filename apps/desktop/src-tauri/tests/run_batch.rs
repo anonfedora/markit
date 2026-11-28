@@ -133,6 +133,7 @@ fn run_batch_end_to_end_with_real_image_and_video() {
             opacity: 0.85,
         },
         95,
+        markit_batch::CancelHandle::new(),
         move |event| events_sink.lock().unwrap().push(event),
     )
     .expect("batch should succeed");
@@ -196,10 +197,72 @@ fn run_batch_with_text_watermark() {
             opacity: 0.9,
         },
         95,
+        markit_batch::CancelHandle::new(),
         |_| {},
     )
     .expect("batch should succeed");
 
     assert_eq!(summary.succeeded, 1);
     assert_eq!(probe_dims(&out_dir.join("photo.jpg")), (800, 600));
+}
+
+#[test]
+fn run_batch_sync_honors_cancellation() {
+    if !ffmpeg_available() {
+        eprintln!("skipping: no ffmpeg on PATH to generate test fixtures");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("in");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+
+    let logo = dir.path().join("logo.png");
+    run_ffmpeg(&[
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=white:s=100x40",
+        "-vf",
+        "format=rgba,colorchannelmixer=aa=0.8",
+        "-frames:v",
+        "1",
+        logo.to_str().unwrap(),
+    ]);
+
+    let photo = in_dir.join("photo.jpg");
+    run_ffmpeg(&[
+        "-y",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=red:s=400x300",
+        "-frames:v",
+        "1",
+        photo.to_str().unwrap(),
+    ]);
+
+    let cancel = markit_batch::CancelHandle::new();
+    cancel.cancel();
+
+    let summary = run_batch_sync(
+        vec![photo],
+        WatermarkSource::Image(logo),
+        out_dir.clone(),
+        Placement::default(),
+        95,
+        cancel,
+        |_| {},
+    )
+    .expect("a cancelled batch still returns a summary, not an error");
+
+    assert_eq!(summary.cancelled, 1);
+    assert_eq!(summary.succeeded, 0);
+    assert!(!out_dir.join("photo.jpg").exists());
 }

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
-use markit_batch::{run_batch as run_batch_job, BatchConfig, BatchSummary, JobEvent};
+use markit_batch::{run_batch as run_batch_job, BatchConfig, BatchSummary, CancelHandle, JobEvent};
 use markit_core::{Placement, TextWatermark, WatermarkSource};
 use markit_video::Ffmpeg;
 use tauri::{AppHandle, Emitter};
@@ -124,6 +124,7 @@ pub fn run_batch_sync(
     output_dir: PathBuf,
     placement: Placement,
     jpeg_quality: u8,
+    cancel: CancelHandle,
     on_event: impl Fn(JobEvent) + Send + Sync + 'static,
 ) -> Result<BatchSummary, String> {
     let config = BatchConfig {
@@ -137,7 +138,20 @@ pub fn run_batch_sync(
         },
         ..BatchConfig::default()
     };
-    run_batch_job(&inputs, &config, on_event)
+    run_batch_job(&inputs, &config, cancel, on_event)
+}
+
+/// Holds the [`CancelHandle`] for whichever batch is currently running, so
+/// `cancel_batch` (a separate IPC call, with no direct reference to the
+/// `run_batch` call it should affect) can reach it.
+#[derive(Default)]
+struct ActiveBatch(std::sync::Mutex<Option<CancelHandle>>);
+
+#[tauri::command]
+fn cancel_batch(state: tauri::State<ActiveBatch>) {
+    if let Some(handle) = state.0.lock().unwrap().as_ref() {
+        handle.cancel();
+    }
 }
 
 #[tauri::command]
@@ -223,6 +237,7 @@ struct PlacementInput {
 #[tauri::command]
 async fn run_batch(
     app: AppHandle,
+    active_batch: tauri::State<'_, ActiveBatch>,
     inputs: Vec<String>,
     watermark: WatermarkSource,
     output_dir: String,
@@ -238,20 +253,27 @@ async fn run_batch(
         opacity: placement.opacity,
     };
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let cancel = CancelHandle::new();
+    *active_batch.0.lock().unwrap() = Some(cancel.clone());
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
         run_batch_sync(
             inputs,
             watermark,
             output_dir,
             placement,
             jpeg_quality,
+            cancel,
             move |event: JobEvent| {
                 let _ = app.emit("batch-event", &event);
             },
         )
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    *active_batch.0.lock().unwrap() = None;
+    result
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -259,6 +281,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .manage(ActiveBatch::default())
         .invoke_handler(tauri::generate_handler![
             pick_watermark,
             pick_inputs,
@@ -269,6 +292,7 @@ pub fn run() {
             reveal_output_folder,
             expand_dropped_paths,
             run_batch,
+            cancel_batch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -30,21 +30,61 @@ function hexToRgb(hex: string): [number, number, number] {
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
+// Persisted across restarts: everything that's a "setting" (watermark
+// choice/styling, output folder, placement, quality). Deliberately
+// excludes per-run state (input files, statuses, summary) — those are
+// specific to one batch, not a standing preference.
+type PersistedSettings = {
+  watermarkMode: "image" | "text";
+  watermark: string | null;
+  text: string;
+  family: FontFamily;
+  bold: boolean;
+  italic: boolean;
+  textColorHex: string;
+  outputDir: string | null;
+  placement: Placement;
+  jpegQuality: number;
+};
+
+const SETTINGS_KEY = "markit:settings:v1";
+
+function loadSettings(): Partial<PersistedSettings> {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+// Read once at module load, not per-render — only used to seed useState's
+// lazy initial values below.
+const initialSettings = loadSettings();
+
 type JobEvent =
   | { type: "Started"; path: string }
   | { type: "Progress"; path: string; fraction: number }
   | { type: "Done"; path: string; output_path: string }
   | { type: "Failed"; path: string; error: string }
-  | { type: "Skipped"; path: string; reason: string };
+  | { type: "Skipped"; path: string; reason: string }
+  | { type: "Cancelled"; path: string };
 
-type BatchSummary = { total: number; succeeded: number; failed: number; skipped: number };
+type BatchSummary = {
+  total: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  cancelled: number;
+};
 
 type FileStatus =
   | { status: "queued" }
   | { status: "processing"; fraction?: number }
   | { status: "done" }
   | { status: "failed"; detail: string }
-  | { status: "skipped"; detail: string };
+  | { status: "skipped"; detail: string }
+  | { status: "cancelled" };
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp"]);
 
@@ -125,20 +165,22 @@ function useTextPreview(
 }
 
 export default function App() {
-  const [watermarkMode, setWatermarkMode] = useState<"image" | "text">("image");
-  const [watermark, setWatermark] = useState<string | null>(null);
-  const [text, setText] = useState("");
-  const [family, setFamily] = useState<FontFamily>("Sans");
-  const [bold, setBold] = useState(false);
-  const [italic, setItalic] = useState(false);
-  const [textColorHex, setTextColorHex] = useState("#ffffff");
+  const [watermarkMode, setWatermarkMode] = useState<"image" | "text">(initialSettings.watermarkMode ?? "image");
+  const [watermark, setWatermark] = useState<string | null>(initialSettings.watermark ?? null);
+  const [text, setText] = useState(initialSettings.text ?? "");
+  const [family, setFamily] = useState<FontFamily>(initialSettings.family ?? "Sans");
+  const [bold, setBold] = useState(initialSettings.bold ?? false);
+  const [italic, setItalic] = useState(initialSettings.italic ?? false);
+  const [textColorHex, setTextColorHex] = useState(initialSettings.textColorHex ?? "#ffffff");
   const [fontCapabilities, setFontCapabilities] = useState<Record<FontFamily, { bold: boolean; italic: boolean }>>(
     {} as Record<FontFamily, { bold: boolean; italic: boolean }>,
   );
   const [inputs, setInputs] = useState<string[]>([]);
-  const [outputDir, setOutputDir] = useState<string | null>(null);
-  const [placement, setPlacement] = useState<Placement>({ x: 0.5, y: 0.92, scale: 0.18, opacity: 1 });
-  const [jpegQuality, setJpegQuality] = useState(95);
+  const [outputDir, setOutputDir] = useState<string | null>(initialSettings.outputDir ?? null);
+  const [placement, setPlacement] = useState<Placement>(
+    initialSettings.placement ?? { x: 0.5, y: 0.92, scale: 0.18, opacity: 1 },
+  );
+  const [jpegQuality, setJpegQuality] = useState(initialSettings.jpegQuality ?? 95);
   const [running, setRunning] = useState(false);
   const [summary, setSummary] = useState<BatchSummary | null>(null);
   const [statuses, setStatuses] = useState<Record<string, FileStatus>>({});
@@ -148,6 +190,29 @@ export default function App() {
   const watermarkDropRef = useRef<HTMLDivElement>(null);
   const inputsDropRef = useRef<HTMLDivElement>(null);
   const [dragOverZone, setDragOverZone] = useState<"watermark" | "inputs" | null>(null);
+
+  // Persist settings (not the input file list or run results, which are
+  // per-batch, not standing preferences) so they survive an app restart.
+  useEffect(() => {
+    const settings: PersistedSettings = {
+      watermarkMode,
+      watermark,
+      text,
+      family,
+      bold,
+      italic,
+      textColorHex,
+      outputDir,
+      placement,
+      jpegQuality,
+    };
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore (e.g. storage disabled) — persistence is a convenience, not
+      // required for the app to function.
+    }
+  }, [watermarkMode, watermark, text, family, bold, italic, textColorHex, outputDir, placement, jpegQuality]);
 
   useEffect(() => {
     const unlisten = listen<JobEvent>("batch-event", (event) => {
@@ -159,6 +224,7 @@ export default function App() {
         else if (e.type === "Done") next[e.path] = { status: "done" };
         else if (e.type === "Failed") next[e.path] = { status: "failed", detail: e.error };
         else if (e.type === "Skipped") next[e.path] = { status: "skipped", detail: e.reason };
+        else if (e.type === "Cancelled") next[e.path] = { status: "cancelled" };
         return next;
       });
     });
@@ -294,41 +360,48 @@ export default function App() {
 
   const hasWatermark = watermarkMode === "image" ? Boolean(watermark) : text.trim().length > 0;
 
-  const run = useCallback(async () => {
-    if (!hasWatermark || !outputDir || inputs.length === 0) return;
-    const watermarkSource: WatermarkSource =
-      watermarkMode === "image"
-        ? { Image: watermark as string }
-        : { Text: { text, family, bold, italic, color: textColor } };
-    setRunning(true);
-    setSummary(null);
-    setStatuses(Object.fromEntries(inputs.map((p) => [p, { status: "queued" as const }])));
-    try {
-      const result = await invoke<BatchSummary>("run_batch", {
-        inputs,
-        watermark: watermarkSource,
-        outputDir,
-        placement,
-        jpegQuality,
-      });
-      setSummary(result);
-    } finally {
-      setRunning(false);
-    }
-  }, [
-    hasWatermark,
-    watermarkMode,
-    watermark,
-    text,
-    family,
-    bold,
-    italic,
-    textColor,
-    outputDir,
-    inputs,
-    placement,
-    jpegQuality,
-  ]);
+  // Shared by the main run and "Retry failed" — only the target subset's
+  // statuses are touched, so a retry doesn't reset already-done files.
+  const runBatch = useCallback(
+    async (targets: string[]) => {
+      if (!hasWatermark || !outputDir || targets.length === 0) return;
+      const watermarkSource: WatermarkSource =
+        watermarkMode === "image"
+          ? { Image: watermark as string }
+          : { Text: { text, family, bold, italic, color: textColor } };
+      setRunning(true);
+      setSummary(null);
+      setStatuses((prev) => ({
+        ...prev,
+        ...Object.fromEntries(targets.map((p) => [p, { status: "queued" as const }])),
+      }));
+      try {
+        const result = await invoke<BatchSummary>("run_batch", {
+          inputs: targets,
+          watermark: watermarkSource,
+          outputDir,
+          placement,
+          jpegQuality,
+        });
+        setSummary(result);
+      } finally {
+        setRunning(false);
+      }
+    },
+    [hasWatermark, watermarkMode, watermark, text, family, bold, italic, textColor, outputDir, placement, jpegQuality],
+  );
+
+  const run = useCallback(() => runBatch(inputs), [runBatch, inputs]);
+
+  const failedInputs = useMemo(
+    () => inputs.filter((p) => statuses[p]?.status === "failed"),
+    [inputs, statuses],
+  );
+  const retryFailed = useCallback(() => runBatch(failedInputs), [runBatch, failedInputs]);
+
+  const cancelRun = useCallback(() => {
+    invoke("cancel_batch");
+  }, []);
 
   const canRun = Boolean(hasWatermark && outputDir && inputs.length > 0 && !running);
 
@@ -525,20 +598,38 @@ export default function App() {
           </div>
           <Picker label="Output folder" value={outputDir} onPick={pickOutputDir} />
 
-          <button
-            onClick={run}
-            disabled={!canRun}
-            className="mt-2 rounded-md bg-blue-600 disabled:bg-neutral-800 disabled:text-neutral-500 py-2 font-medium"
-          >
-            {running ? "Processing…" : `Watermark ${inputs.length || ""} file${inputs.length === 1 ? "" : "s"}`}
-          </button>
+          {running ? (
+            <button
+              onClick={cancelRun}
+              className="mt-2 rounded-md border border-red-800 bg-red-950 text-red-300 py-2 font-medium hover:bg-red-900"
+            >
+              Cancel
+            </button>
+          ) : (
+            <button
+              onClick={run}
+              disabled={!canRun}
+              className="mt-2 rounded-md bg-blue-600 disabled:bg-neutral-800 disabled:text-neutral-500 py-2 font-medium"
+            >
+              {`Watermark ${inputs.length || ""} file${inputs.length === 1 ? "" : "s"}`}
+            </button>
+          )}
 
           {summary && (
             <div className="flex flex-col gap-2">
               <p className="text-sm text-neutral-300">
-                {summary.succeeded} succeeded, {summary.failed} failed, {summary.skipped} skipped (of{" "}
-                {summary.total}).
+                {summary.succeeded} succeeded, {summary.failed} failed, {summary.skipped} skipped,{" "}
+                {summary.cancelled} cancelled (of {summary.total}).
               </p>
+              {summary.failed > 0 && (
+                <button
+                  onClick={retryFailed}
+                  disabled={running}
+                  className="rounded-md border border-neutral-800 bg-neutral-900 py-1.5 text-sm hover:border-neutral-700 disabled:opacity-50"
+                >
+                  Retry {summary.failed} failed file{summary.failed === 1 ? "" : "s"}
+                </button>
+              )}
               {summary.succeeded > 0 && outputDir && (
                 <button
                   onClick={() => invoke("reveal_output_folder", { path: outputDir })}
@@ -619,5 +710,7 @@ function StatusBadge({ status }: { status?: FileStatus }) {
           skipped
         </span>
       );
+    case "cancelled":
+      return <span className="text-neutral-500">cancelled</span>;
   }
 }
