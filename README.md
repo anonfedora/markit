@@ -7,8 +7,14 @@ preserving their original dimensions, format, and quality.
 ## Features
 
 **Batch processing**
-- Images (PNG, JPEG, BMP, TIFF, WebP) and videos (MP4, MOV, MKV, AVI, WebM,
-  M4V) in a single run
+- Images (PNG, JPEG, BMP, TIFF, WebP, GIF) and videos (MP4, MOV, MKV, AVI,
+  WebM, M4V) in a single run
+- Animated GIFs are watermarked frame-by-frame and re-encoded as a new
+  animated GIF with the original delays preserved — not just the first
+  frame. Animated WebP is skipped with a clear reason rather than silently
+  flattened to a still image (the underlying image library can decode
+  animated WebP but has no animated WebP *encoder*; static WebP images
+  watermark normally)
 - Parallel by default — images process on a wide thread pool sized to your
   CPU, video transcodes (heavier per-file) run on a narrower pool so a
   mixed batch doesn't bottleneck on video

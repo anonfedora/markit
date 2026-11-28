@@ -22,6 +22,13 @@ pub enum MarkitError {
     Io(#[from] std::io::Error),
     #[error("could not determine image format for this file")]
     UnknownFormat,
+    /// The `image` crate's WebP encoder can only write a single static
+    /// frame — there's no animated WebP re-encoding support to fall back
+    /// to, so this is surfaced distinctly (callers should skip the file
+    /// with this message rather than silently flattening the animation
+    /// into a still image, or treating it as an unexpected failure).
+    #[error("animated WebP watermarking isn't supported (only static WebP images are)")]
+    AnimatedWebpUnsupported,
 }
 
 /// Watermark placement, expressed as fractions of the target image's
@@ -136,6 +143,22 @@ pub fn watermark_bytes(
     jpeg_quality: u8,
 ) -> Result<(Vec<u8>, ImageFormat), MarkitError> {
     let format = image::guess_format(source)?;
+
+    // GIF frames are watermarked individually and re-encoded as a new
+    // animated GIF — every file in the batch gets the full `composite`
+    // treatment, not just its first frame.
+    if format == ImageFormat::Gif {
+        return watermark_animated_gif(source, watermark, placement);
+    }
+    // WebP can be animated too, but the `image` crate's WebP encoder only
+    // supports writing a single static frame — there's no way to
+    // re-encode the animation at all. Surface this distinctly so callers
+    // skip the file with a clear reason instead of silently flattening
+    // the animation into a still image.
+    if format == ImageFormat::WebP && is_animated_webp(source)? {
+        return Err(MarkitError::AnimatedWebpUnsupported);
+    }
+
     let decoded = image::load_from_memory_with_format(source, format)?;
     let had_alpha = decoded.color().has_alpha();
 
@@ -161,6 +184,42 @@ pub fn watermark_bytes(
     }
 
     Ok((out.into_inner(), format))
+}
+
+fn is_animated_webp(source: &[u8]) -> Result<bool, MarkitError> {
+    use image::codecs::webp::WebPDecoder;
+    Ok(WebPDecoder::new(Cursor::new(source))?.has_animation())
+}
+
+/// Decodes every frame of a GIF (each already composited onto the full
+/// canvas, with disposal methods resolved, by `image`'s GIF animation
+/// decoder — not a cropped per-frame sub-rectangle), watermarks each one
+/// with the same [`composite`]/[`Placement`] as a still image, and
+/// re-encodes the result as a new animated GIF with the original delays
+/// preserved.
+fn watermark_animated_gif(
+    source: &[u8],
+    watermark: &RgbaImage,
+    placement: &Placement,
+) -> Result<(Vec<u8>, ImageFormat), MarkitError> {
+    use image::codecs::gif::{GifDecoder, GifEncoder};
+    use image::{AnimationDecoder, Frame};
+
+    let decoder = GifDecoder::new(Cursor::new(source))?;
+    let frames = decoder.into_frames().collect_frames()?;
+
+    let mut out_frames = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let delay = frame.delay();
+        let mut buffer = frame.into_buffer();
+        composite(&mut buffer, watermark, placement);
+        out_frames.push(Frame::from_parts(buffer, 0, 0, delay));
+    }
+
+    let mut out = Cursor::new(Vec::new());
+    GifEncoder::new(&mut out).encode_frames(out_frames)?;
+
+    Ok((out.into_inner(), ImageFormat::Gif))
 }
 
 /// Watermarks a file on disk, writing the result to `output_path`.

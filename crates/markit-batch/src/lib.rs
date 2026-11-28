@@ -43,7 +43,7 @@ pub enum MediaKind {
     Video,
 }
 
-const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp"];
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif"];
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "mkv", "avi", "webm", "m4v"];
 
 pub fn classify(path: &Path) -> Option<MediaKind> {
@@ -148,6 +148,7 @@ pub fn run_batch(
     let succeeded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let cancelled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let skipped_during_processing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     if !images.is_empty() {
         let pool = ThreadPoolBuilder::new()
@@ -160,6 +161,7 @@ pub fn run_batch(
         let succeeded = succeeded.clone();
         let failed = failed.clone();
         let cancelled = cancelled.clone();
+        let skipped_during_processing = skipped_during_processing.clone();
         let cancel = cancel.clone();
         let placement = config.placement;
         let jpeg_quality = config.jpeg_quality;
@@ -187,6 +189,13 @@ pub fn run_batch(
                         on_event(JobEvent::Done {
                             path: path.clone(),
                             output_path,
+                        });
+                    }
+                    Err(markit_core::MarkitError::AnimatedWebpUnsupported) => {
+                        skipped_during_processing.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        on_event(JobEvent::Skipped {
+                            path: path.clone(),
+                            reason: markit_core::MarkitError::AnimatedWebpUnsupported.to_string(),
                         });
                     }
                     Err(e) => {
@@ -272,7 +281,7 @@ pub fn run_batch(
         total,
         succeeded: succeeded.load(std::sync::atomic::Ordering::Relaxed),
         failed: failed.load(std::sync::atomic::Ordering::Relaxed),
-        skipped,
+        skipped: skipped + skipped_during_processing.load(std::sync::atomic::Ordering::Relaxed),
         cancelled: cancelled.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
@@ -284,6 +293,7 @@ mod tests {
     #[test]
     fn classifies_by_extension() {
         assert_eq!(classify(Path::new("a.PNG")), Some(MediaKind::Image));
+        assert_eq!(classify(Path::new("a.gif")), Some(MediaKind::Image));
         assert_eq!(classify(Path::new("a.mp4")), Some(MediaKind::Video));
         assert_eq!(classify(Path::new("a.txt")), None);
     }

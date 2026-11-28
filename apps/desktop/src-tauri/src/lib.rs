@@ -41,7 +41,8 @@ pub fn image_preview_data_url(path: &Path) -> Result<String, String> {
 }
 
 const IMAGE_VIDEO_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "mp4", "mov", "mkv", "avi", "webm", "m4v",
+    "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif", "mp4", "mov", "mkv", "avi", "webm",
+    "m4v",
 ];
 
 fn is_supported_media(path: &Path) -> bool {
