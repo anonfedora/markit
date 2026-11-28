@@ -27,3 +27,6 @@ serde_json = { workspace = true }
 markit-core = { path = "../../../crates/markit-core" }
 markit-video = { path = "../../../crates/markit-video" }
 markit-batch = { path = "../../../crates/markit-batch" }
+
+[dev-dependencies]
+tempfile = "3"

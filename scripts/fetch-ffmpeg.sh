@@ -64,12 +64,31 @@ case "$TRIPLE" in
       echo "error: dylibbundler not found. Install it: brew install dylibbundler" >&2
       exit 1
     fi
+    # @rpath (not a hardcoded @executable_path/... prefix) because the lib
+    # folder sits in a different place relative to the binary depending on
+    # context: a sibling `lib/` next to the sidecar in `target/debug/`
+    # during `tauri dev`/`cargo test`, vs `../Resources/lib/` once Tauri's
+    # bundler places the sidecar in Contents/MacOS/ and the `resources`
+    # config lands the dylibs in Contents/Resources/lib/ for a packaged
+    # .app. Registering both search paths via -add_rpath lets the same
+    # bundled binary resolve correctly in either layout.
     LIB_DIR="$BIN_DIR/lib"
-    args=(-od -b -d "$LIB_DIR" -p '@executable_path/../Resources/lib/')
+    args=(-od -b -d "$LIB_DIR" -p '@rpath/')
     for dest in "${DEST_PATHS[@]}"; do
       args+=(-x "$dest")
     done
     dylibbundler "${args[@]}" >/dev/null
+    for dest in "${DEST_PATHS[@]}"; do
+      install_name_tool \
+        -add_rpath '@executable_path/lib' \
+        -add_rpath '@executable_path/../Resources/lib' \
+        "$dest"
+      # install_name_tool invalidates the ad-hoc signature dylibbundler just
+      # applied — on Apple Silicon, an invalidly-signed binary doesn't just
+      # fail to launch, it hangs the process indefinitely. Must re-sign
+      # after every post-dylibbundler modification.
+      codesign --force --sign - "$dest"
+    done
     echo "bundled $(ls "$LIB_DIR" | wc -l | tr -d ' ') dylib(s) into $LIB_DIR"
     ;;
 esac

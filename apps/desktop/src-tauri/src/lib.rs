@@ -18,18 +18,57 @@ const IMAGE_VIDEO_EXTS: &[&str] = &[
 ///
 /// Falls back to a bare PATH lookup (e.g. a contributor who hasn't run
 /// `scripts/fetch-ffmpeg.sh` yet) so local development isn't blocked on it.
-fn sidecar_or_path(name: &str) -> String {
+pub fn sidecar_or_path(name: &str) -> String {
     let filename = if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.to_string()
     };
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(&filename)))
-        .filter(|path| path.is_file())
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.to_string())
+
+    let Some(mut dir): Option<PathBuf> =
+        std::env::current_exe().ok().and_then(|exe| exe.parent().map(Into::into))
+    else {
+        return name.to_string();
+    };
+
+    // `cargo test` binaries run from target/debug/deps/ — the sidecar is
+    // staged one level up, next to the actual app binary.
+    if dir.ends_with("deps") {
+        if let Some(parent) = dir.parent() {
+            dir = parent.to_path_buf();
+        }
+    }
+
+    let candidate: PathBuf = dir.join(&filename);
+    if candidate.is_file() {
+        candidate.to_string_lossy().into_owned()
+    } else {
+        name.to_string()
+    }
+}
+
+/// The batch-processing logic behind the `run_batch` command, factored out
+/// so it's callable (and testable) without a live `AppHandle`.
+pub fn run_batch_sync(
+    inputs: Vec<PathBuf>,
+    watermark: PathBuf,
+    output_dir: PathBuf,
+    placement: Placement,
+    jpeg_quality: u8,
+    on_event: impl Fn(JobEvent) + Send + Sync + 'static,
+) -> Result<BatchSummary, String> {
+    let config = BatchConfig {
+        watermark_path: watermark,
+        placement,
+        output_dir,
+        jpeg_quality,
+        ffmpeg: Ffmpeg {
+            ffmpeg_bin: sidecar_or_path("ffmpeg"),
+            ffprobe_bin: sidecar_or_path("ffprobe"),
+        },
+        ..BatchConfig::default()
+    };
+    run_batch_job(&inputs, &config, on_event)
 }
 
 #[tauri::command]
@@ -77,27 +116,26 @@ async fn run_batch(
     jpeg_quality: u8,
 ) -> Result<BatchSummary, String> {
     let inputs: Vec<PathBuf> = inputs.into_iter().map(PathBuf::from).collect();
-    let config = BatchConfig {
-        watermark_path: PathBuf::from(watermark),
-        placement: Placement {
-            x_pct: placement.x,
-            y_pct: placement.y,
-            scale_pct: placement.scale,
-            opacity: placement.opacity,
-        },
-        output_dir: PathBuf::from(output_dir),
-        jpeg_quality,
-        ffmpeg: Ffmpeg {
-            ffmpeg_bin: sidecar_or_path("ffmpeg"),
-            ffprobe_bin: sidecar_or_path("ffprobe"),
-        },
-        ..BatchConfig::default()
+    let watermark = PathBuf::from(watermark);
+    let output_dir = PathBuf::from(output_dir);
+    let placement = Placement {
+        x_pct: placement.x,
+        y_pct: placement.y,
+        scale_pct: placement.scale,
+        opacity: placement.opacity,
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        run_batch_job(&inputs, &config, move |event: JobEvent| {
-            let _ = app.emit("batch-event", &event);
-        })
+        run_batch_sync(
+            inputs,
+            watermark,
+            output_dir,
+            placement,
+            jpeg_quality,
+            move |event: JobEvent| {
+                let _ = app.emit("batch-event", &event);
+            },
+        )
     })
     .await
     .map_err(|e| e.to_string())?
