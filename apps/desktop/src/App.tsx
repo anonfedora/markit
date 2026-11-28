@@ -22,6 +22,7 @@ type TextWatermark = {
   color: [number, number, number];
 };
 type WatermarkSource = { Image: string } | { Text: TextWatermark };
+type FontCapability = { family: FontFamily; bold: boolean; italic: boolean };
 
 function hexToRgb(hex: string): [number, number, number] {
   const h = hex.replace("#", "");
@@ -130,6 +131,9 @@ export default function App() {
   const [bold, setBold] = useState(false);
   const [italic, setItalic] = useState(false);
   const [textColorHex, setTextColorHex] = useState("#ffffff");
+  const [fontCapabilities, setFontCapabilities] = useState<Record<FontFamily, { bold: boolean; italic: boolean }>>(
+    {} as Record<FontFamily, { bold: boolean; italic: boolean }>,
+  );
   const [inputs, setInputs] = useState<string[]>([]);
   const [outputDir, setOutputDir] = useState<string | null>(null);
   const [placement, setPlacement] = useState<Placement>({ x: 0.5, y: 0.92, scale: 0.18, opacity: 1 });
@@ -158,6 +162,27 @@ export default function App() {
       unlisten.then((f) => f());
     };
   }, []);
+
+  useEffect(() => {
+    invoke<FontCapability[]>("font_capabilities").then((caps) => {
+      setFontCapabilities(
+        Object.fromEntries(caps.map((c) => [c.family, { bold: c.bold, italic: c.italic }])) as Record<
+          FontFamily,
+          { bold: boolean; italic: boolean }
+        >,
+      );
+    });
+  }, []);
+
+  const currentFontCapability = fontCapabilities[family];
+
+  // A toggle left "on" for a style the current font has no real file for
+  // would silently do nothing — reset it instead of leaving that trap set.
+  useEffect(() => {
+    if (!currentFontCapability) return;
+    if (bold && !currentFontCapability.bold) setBold(false);
+    if (italic && !currentFontCapability.italic) setItalic(false);
+  }, [family, currentFontCapability, bold, italic]);
 
   const previewSample = inputs.find(isImage) ?? null;
   const samplePreviewUrl = useImagePreview(previewSample);
@@ -392,7 +417,9 @@ export default function App() {
                 <div className="flex gap-2">
                   <button
                     onClick={() => setBold((b) => !b)}
-                    className={`flex-1 rounded-md border py-1.5 text-sm font-bold ${
+                    disabled={currentFontCapability ? !currentFontCapability.bold : false}
+                    title={currentFontCapability?.bold === false ? "This font has no bold weight" : undefined}
+                    className={`flex-1 rounded-md border py-1.5 text-sm font-bold disabled:opacity-30 disabled:cursor-not-allowed ${
                       bold ? "border-blue-500 bg-blue-600" : "border-neutral-800 bg-neutral-900 text-neutral-400"
                     }`}
                   >
@@ -400,7 +427,9 @@ export default function App() {
                   </button>
                   <button
                     onClick={() => setItalic((i) => !i)}
-                    className={`flex-1 rounded-md border py-1.5 text-sm italic ${
+                    disabled={currentFontCapability ? !currentFontCapability.italic : false}
+                    title={currentFontCapability?.italic === false ? "This font has no italic style" : undefined}
+                    className={`flex-1 rounded-md border py-1.5 text-sm italic disabled:opacity-30 disabled:cursor-not-allowed ${
                       italic ? "border-blue-500 bg-blue-600" : "border-neutral-800 bg-neutral-900 text-neutral-400"
                     }`}
                   >
@@ -427,9 +456,20 @@ export default function App() {
           </button>
 
           {summary && (
-            <p className="text-sm text-neutral-300">
-              {summary.succeeded} succeeded, {summary.failed} failed, {summary.skipped} skipped (of {summary.total}).
-            </p>
+            <div className="flex flex-col gap-2">
+              <p className="text-sm text-neutral-300">
+                {summary.succeeded} succeeded, {summary.failed} failed, {summary.skipped} skipped (of{" "}
+                {summary.total}).
+              </p>
+              {summary.succeeded > 0 && outputDir && (
+                <button
+                  onClick={() => invoke("reveal_output_folder", { path: outputDir })}
+                  className="rounded-md border border-neutral-800 bg-neutral-900 py-1.5 text-sm hover:border-neutral-700"
+                >
+                  Show in folder
+                </button>
+              )}
+            </div>
           )}
 
           <div className="flex-1 overflow-y-auto rounded-md border border-neutral-800 divide-y divide-neutral-800">

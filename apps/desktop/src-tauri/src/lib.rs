@@ -140,6 +140,35 @@ async fn render_text_preview(watermark: TextWatermark) -> Result<String, String>
     .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Serialize)]
+struct FontCapability {
+    family: markit_core::FontFamily,
+    bold: bool,
+    italic: bool,
+}
+
+/// Lets the UI disable (or reset) a style toggle instead of leaving it on
+/// with no visible effect, for families with no real bold/italic file.
+#[tauri::command]
+fn font_capabilities() -> Vec<FontCapability> {
+    markit_core::FontFamily::ALL
+        .into_iter()
+        .map(|family| FontCapability {
+            family,
+            bold: family.supports_bold(),
+            italic: family.supports_italic(),
+        })
+        .collect()
+}
+
+/// Opens the output folder in the system's file manager (Finder/Explorer/
+/// etc.) so the user can see the watermarked files without hunting for
+/// the path themselves.
+#[tauri::command]
+fn reveal_output_folder(path: String) -> Result<(), String> {
+    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn pick_output_dir(app: AppHandle) -> Option<String> {
     app.dialog()
@@ -201,6 +230,8 @@ pub fn run() {
             pick_output_dir,
             read_image_preview,
             render_text_preview,
+            font_capabilities,
+            reveal_output_folder,
             run_batch,
         ])
         .run(tauri::generate_context!())

@@ -87,6 +87,30 @@ impl FontFamily {
     fn font(self, bold: bool, italic: bool) -> FontRef<'static> {
         FontRef::try_from_slice(self.bytes(bold, italic)).expect("bundled font should always parse")
     }
+
+    /// All families, for iterating (e.g. to report capabilities to a UI).
+    pub const ALL: [FontFamily; 6] = [
+        FontFamily::Sans,
+        FontFamily::Serif,
+        FontFamily::Mono,
+        FontFamily::Display,
+        FontFamily::LibreFranklin,
+        FontFamily::Raleway,
+    ];
+
+    /// Whether this family has a real bold file — i.e. requesting bold
+    /// actually changes the rendered weight, rather than silently falling
+    /// back to the regular file.
+    pub fn supports_bold(self) -> bool {
+        self.files().bold.is_some()
+    }
+
+    /// Whether this family has a real italic file — i.e. requesting italic
+    /// actually renders slanted, rather than silently falling back to the
+    /// upright file.
+    pub fn supports_italic(self) -> bool {
+        self.files().italic.is_some()
+    }
 }
 
 /// A text watermark's own styling. Placement, overall scale, and opacity
@@ -164,14 +188,7 @@ mod tests {
 
     #[test]
     fn renders_nonempty_canvas_for_every_family_and_style() {
-        for family in [
-            FontFamily::Sans,
-            FontFamily::Serif,
-            FontFamily::Mono,
-            FontFamily::Display,
-            FontFamily::LibreFranklin,
-            FontFamily::Raleway,
-        ] {
+        for family in FontFamily::ALL {
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
                 let img = render_text_watermark(&watermark(family, bold, italic));
                 assert!(
@@ -183,6 +200,35 @@ mod tests {
                     "{family:?} bold={bold} italic={italic} rendered no visible pixels"
                 );
             }
+        }
+    }
+
+    /// The whole point of `supports_bold`/`supports_italic` is to tell a UI
+    /// when a toggle would be a silent no-op. Verify that directly: when a
+    /// family reports it does NOT support a style, actually requesting that
+    /// style must render byte-for-byte identical to not requesting it.
+    #[test]
+    fn capability_flags_accurately_predict_whether_style_changes_output() {
+        for family in FontFamily::ALL {
+            let regular = render_text_watermark(&watermark(family, false, false));
+
+            let bold = render_text_watermark(&watermark(family, true, false));
+            assert_eq!(
+                family.supports_bold(),
+                bold != regular,
+                "{family:?}.supports_bold() = {} but bold render {} differ from regular",
+                family.supports_bold(),
+                if family.supports_bold() { "does" } else { "does not" },
+            );
+
+            let italic = render_text_watermark(&watermark(family, false, true));
+            assert_eq!(
+                family.supports_italic(),
+                italic != regular,
+                "{family:?}.supports_italic() = {} but italic render {} differ from regular",
+                family.supports_italic(),
+                if family.supports_italic() { "does" } else { "does not" },
+            );
         }
     }
 
