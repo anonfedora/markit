@@ -384,10 +384,14 @@ export default function App() {
               </button>
             </div>
 
+            {/* Fixed min-height so switching modes doesn't shift everything
+                below it — Text mode's content is taller than Image mode's. */}
             {watermarkMode === "image" ? (
-              <Picker label="PNG, transparent background" value={watermark} onPick={pickWatermark} />
+              <div className="min-h-[168px]">
+                <Picker label="PNG, transparent background" value={watermark} onPick={pickWatermark} />
+              </div>
             ) : (
-              <div className="flex flex-col gap-2">
+              <div className="min-h-[168px] flex flex-col gap-2">
                 <textarea
                   value={text}
                   onChange={(e) => setText(e.target.value)}
