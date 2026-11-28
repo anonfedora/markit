@@ -1,0 +1,243 @@
+//! Dispatches a mixed batch of image/video files to the right engine,
+//! bounding concurrency separately for each (images are cheap and run
+//! wide; videos are CPU/memory heavy and run narrow), and reports
+//! progress per file via a callback.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use markit_core::Placement;
+use markit_video::Ffmpeg;
+use rayon::ThreadPoolBuilder;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp"];
+const VIDEO_EXTS: &[&str] = &["mp4", "mov", "mkv", "avi", "webm", "m4v"];
+
+pub fn classify(path: &Path) -> Option<MediaKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if IMAGE_EXTS.contains(&ext.as_str()) {
+        Some(MediaKind::Image)
+    } else if VIDEO_EXTS.contains(&ext.as_str()) {
+        Some(MediaKind::Video)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchConfig {
+    pub watermark_path: PathBuf,
+    pub placement: Placement,
+    pub output_dir: PathBuf,
+    pub jpeg_quality: u8,
+    pub ffmpeg: Ffmpeg,
+    /// Images process in parallel; this bounds how many at once.
+    pub image_concurrency: usize,
+    /// Each video transcode is itself CPU-heavy, so this stays low.
+    pub video_concurrency: usize,
+}
+
+impl Default for BatchConfig {
+    fn default() -> Self {
+        Self {
+            watermark_path: PathBuf::new(),
+            placement: Placement::default(),
+            output_dir: PathBuf::new(),
+            jpeg_quality: markit_core::DEFAULT_JPEG_QUALITY,
+            ffmpeg: Ffmpeg::default(),
+            image_concurrency: num_cpus(),
+            video_concurrency: 2,
+        }
+    }
+}
+
+fn num_cpus() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type")]
+pub enum JobEvent {
+    Started { path: PathBuf },
+    Progress { path: PathBuf, fraction: f32 },
+    Done { path: PathBuf, output_path: PathBuf },
+    Failed { path: PathBuf, error: String },
+    Skipped { path: PathBuf, reason: String },
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct BatchSummary {
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub skipped: usize,
+}
+
+/// Runs the batch. `on_event` is called from worker threads (images and
+/// videos are processed on separate thread pools, each internally
+/// parallel), so it must be `Send + Sync`.
+pub fn run_batch(
+    inputs: &[PathBuf],
+    config: &BatchConfig,
+    on_event: impl Fn(JobEvent) + Send + Sync + 'static,
+) -> Result<BatchSummary, String> {
+    std::fs::create_dir_all(&config.output_dir).map_err(|e| e.to_string())?;
+
+    let watermark =
+        Arc::new(markit_core::load_watermark(&config.watermark_path).map_err(|e| e.to_string())?);
+    let on_event = Arc::new(on_event);
+
+    let mut images = Vec::new();
+    let mut videos = Vec::new();
+    let mut skipped = 0usize;
+    for path in inputs {
+        match classify(path) {
+            Some(MediaKind::Image) => images.push(path.clone()),
+            Some(MediaKind::Video) => videos.push(path.clone()),
+            None => {
+                skipped += 1;
+                on_event(JobEvent::Skipped {
+                    path: path.clone(),
+                    reason: "unsupported file extension".into(),
+                });
+            }
+        }
+    }
+
+    let total = images.len() + videos.len();
+    let succeeded = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    if !images.is_empty() {
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(config.image_concurrency.max(1))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let watermark = watermark.clone();
+        let on_event = on_event.clone();
+        let succeeded = succeeded.clone();
+        let failed = failed.clone();
+        let placement = config.placement;
+        let jpeg_quality = config.jpeg_quality;
+        let output_dir = config.output_dir.clone();
+
+        pool.install(|| {
+            use rayon::prelude::*;
+            images.par_iter().for_each(|path| {
+                on_event(JobEvent::Started { path: path.clone() });
+                let output_path = output_dir.join(path.file_name().unwrap());
+                match markit_core::watermark_file(
+                    path,
+                    &watermark,
+                    &placement,
+                    &output_path,
+                    jpeg_quality,
+                ) {
+                    Ok(_) => {
+                        succeeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        on_event(JobEvent::Done {
+                            path: path.clone(),
+                            output_path,
+                        });
+                    }
+                    Err(e) => {
+                        failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        on_event(JobEvent::Failed {
+                            path: path.clone(),
+                            error: e.to_string(),
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    if !videos.is_empty() {
+        // The watermark needs to live on disk for ffmpeg; write it out once.
+        let watermark_png = config.output_dir.join(".markit-watermark.png");
+        watermark
+            .save(&watermark_png)
+            .map_err(|e| e.to_string())?;
+
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(config.video_concurrency.max(1))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let on_event = on_event.clone();
+        let succeeded = succeeded.clone();
+        let failed = failed.clone();
+        let placement = config.placement;
+        let output_dir = config.output_dir.clone();
+        let ffmpeg = config.ffmpeg.clone();
+
+        pool.install(|| {
+            use rayon::prelude::*;
+            videos.par_iter().for_each(|path| {
+                on_event(JobEvent::Started { path: path.clone() });
+                let output_path = output_dir.join(path.file_name().unwrap());
+                let on_event_progress = on_event.clone();
+                let path_for_progress = path.clone();
+                let result = ffmpeg.watermark_video(
+                    path,
+                    &watermark_png,
+                    &placement,
+                    &output_path,
+                    move |fraction| {
+                        on_event_progress(JobEvent::Progress {
+                            path: path_for_progress.clone(),
+                            fraction,
+                        });
+                    },
+                );
+                match result {
+                    Ok(()) => {
+                        succeeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        on_event(JobEvent::Done {
+                            path: path.clone(),
+                            output_path,
+                        });
+                    }
+                    Err(e) => {
+                        failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        on_event(JobEvent::Failed {
+                            path: path.clone(),
+                            error: e.to_string(),
+                        });
+                    }
+                }
+            });
+        });
+
+        let _ = std::fs::remove_file(&watermark_png);
+    }
+
+    Ok(BatchSummary {
+        total,
+        succeeded: succeeded.load(std::sync::atomic::Ordering::Relaxed),
+        failed: failed.load(std::sync::atomic::Ordering::Relaxed),
+        skipped,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_by_extension() {
+        assert_eq!(classify(Path::new("a.PNG")), Some(MediaKind::Image));
+        assert_eq!(classify(Path::new("a.mp4")), Some(MediaKind::Video));
+        assert_eq!(classify(Path::new("a.txt")), None);
+    }
+}

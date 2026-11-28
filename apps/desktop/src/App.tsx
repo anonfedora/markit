@@ -1,0 +1,316 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+type Placement = { x: number; y: number; scale: number; opacity: number };
+
+type JobEvent =
+  | { type: "Started"; path: string }
+  | { type: "Progress"; path: string; fraction: number }
+  | { type: "Done"; path: string; output_path: string }
+  | { type: "Failed"; path: string; error: string }
+  | { type: "Skipped"; path: string; reason: string };
+
+type BatchSummary = { total: number; succeeded: number; failed: number; skipped: number };
+
+type FileStatus =
+  | { status: "queued" }
+  | { status: "processing"; fraction?: number }
+  | { status: "done" }
+  | { status: "failed"; detail: string }
+  | { status: "skipped"; detail: string };
+
+const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp"]);
+
+function fileName(path: string) {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+function isImage(path: string) {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return IMAGE_EXT.has(ext);
+}
+
+function clamp(n: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, n));
+}
+
+export default function App() {
+  const [watermark, setWatermark] = useState<string | null>(null);
+  const [inputs, setInputs] = useState<string[]>([]);
+  const [outputDir, setOutputDir] = useState<string | null>(null);
+  const [placement, setPlacement] = useState<Placement>({ x: 0.5, y: 0.92, scale: 0.18, opacity: 1 });
+  const [jpegQuality, setJpegQuality] = useState(95);
+  const [running, setRunning] = useState(false);
+  const [summary, setSummary] = useState<BatchSummary | null>(null);
+  const [statuses, setStatuses] = useState<Record<string, FileStatus>>({});
+
+  const previewRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
+
+  useEffect(() => {
+    const unlisten = listen<JobEvent>("batch-event", (event) => {
+      const e = event.payload;
+      setStatuses((prev) => {
+        const next = { ...prev };
+        if (e.type === "Started") next[e.path] = { status: "processing" };
+        else if (e.type === "Progress") next[e.path] = { status: "processing", fraction: e.fraction };
+        else if (e.type === "Done") next[e.path] = { status: "done" };
+        else if (e.type === "Failed") next[e.path] = { status: "failed", detail: e.error };
+        else if (e.type === "Skipped") next[e.path] = { status: "skipped", detail: e.reason };
+        return next;
+      });
+    });
+    return () => {
+      unlisten.then((f) => f());
+    };
+  }, []);
+
+  const previewSample = inputs.find(isImage) ?? null;
+
+  const pickWatermark = useCallback(async () => {
+    const path = await invoke<string | null>("pick_watermark");
+    if (path) setWatermark(path);
+  }, []);
+
+  const pickInputs = useCallback(async () => {
+    const paths = await invoke<string[]>("pick_inputs");
+    if (paths.length) {
+      setInputs(paths);
+      setStatuses({});
+      setSummary(null);
+    }
+  }, []);
+
+  const pickOutputDir = useCallback(async () => {
+    const dir = await invoke<string | null>("pick_output_dir");
+    if (dir) setOutputDir(dir);
+  }, []);
+
+  const moveTo = useCallback((clientX: number, clientY: number) => {
+    const rect = previewRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const x = clamp((clientX - rect.left) / rect.width, 0, 1);
+    const y = clamp((clientY - rect.top) / rect.height, 0, 1);
+    setPlacement((p) => ({ ...p, x, y }));
+  }, []);
+
+  const onWatermarkPointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      e.preventDefault();
+      draggingRef.current = true;
+      moveTo(e.clientX, e.clientY);
+      const onMove = (ev: PointerEvent) => draggingRef.current && moveTo(ev.clientX, ev.clientY);
+      const onUp = () => {
+        draggingRef.current = false;
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    },
+    [moveTo],
+  );
+
+  const run = useCallback(async () => {
+    if (!watermark || !outputDir || inputs.length === 0) return;
+    setRunning(true);
+    setSummary(null);
+    setStatuses(Object.fromEntries(inputs.map((p) => [p, { status: "queued" as const }])));
+    try {
+      const result = await invoke<BatchSummary>("run_batch", {
+        inputs,
+        watermark,
+        outputDir,
+        placement,
+        jpegQuality,
+      });
+      setSummary(result);
+    } finally {
+      setRunning(false);
+    }
+  }, [watermark, outputDir, inputs, placement, jpegQuality]);
+
+  const canRun = Boolean(watermark && outputDir && inputs.length > 0 && !running);
+
+  return (
+    <div className="min-h-screen bg-neutral-950 text-neutral-100 p-6 flex flex-col gap-6">
+      <header>
+        <h1 className="text-2xl font-semibold">markit</h1>
+        <p className="text-neutral-400 text-sm">Batch-watermark images and videos.</p>
+      </header>
+
+      <div className="grid grid-cols-[1fr_320px] gap-6 flex-1 min-h-0">
+        <section className="flex flex-col gap-3">
+          <h2 className="font-medium text-neutral-200">Preview — drag the logo to reposition it</h2>
+
+          <div
+            ref={previewRef}
+            className="relative flex-1 min-h-[420px] rounded-lg bg-neutral-900 border border-neutral-800 overflow-hidden select-none"
+            style={
+              previewSample
+                ? {
+                    backgroundImage: `url(${convertFileSrc(previewSample)})`,
+                    backgroundSize: "contain",
+                    backgroundPosition: "center",
+                    backgroundRepeat: "no-repeat",
+                  }
+                : undefined
+            }
+          >
+            {!previewSample && (
+              <div className="absolute inset-0 flex items-center justify-center text-neutral-600 text-sm px-8 text-center">
+                {inputs.length === 0
+                  ? "Choose files to see a preview"
+                  : "First selected file is a video — preview shows placement only"}
+              </div>
+            )}
+            {watermark && (
+              <img
+                src={convertFileSrc(watermark)}
+                onPointerDown={onWatermarkPointerDown}
+                draggable={false}
+                className="absolute cursor-move"
+                style={{
+                  left: `${placement.x * 100}%`,
+                  top: `${placement.y * 100}%`,
+                  width: `${placement.scale * 100}%`,
+                  transform: "translate(-50%, -50%)",
+                  opacity: placement.opacity,
+                }}
+              />
+            )}
+          </div>
+
+          <div className="flex gap-8 text-sm text-neutral-300">
+            <label className="flex items-center gap-2">
+              Size
+              <input
+                type="range"
+                min={0.03}
+                max={0.6}
+                step={0.01}
+                value={placement.scale}
+                onChange={(e) => setPlacement((p) => ({ ...p, scale: Number(e.target.value) }))}
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              Opacity
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={placement.opacity}
+                onChange={(e) => setPlacement((p) => ({ ...p, opacity: Number(e.target.value) }))}
+              />
+            </label>
+            <label className="flex items-center gap-2">
+              JPEG quality
+              <input
+                type="range"
+                min={50}
+                max={100}
+                value={jpegQuality}
+                onChange={(e) => setJpegQuality(Number(e.target.value))}
+              />
+              <span>{jpegQuality}</span>
+            </label>
+          </div>
+        </section>
+
+        <aside className="flex flex-col gap-4 min-h-0">
+          <Picker label="Watermark logo (PNG, transparent)" value={watermark} onPick={pickWatermark} />
+          <Picker
+            label={`Input files${inputs.length ? ` (${inputs.length} selected)` : ""}`}
+            value={inputs[0] ?? null}
+            extra={inputs.length > 1 ? `+${inputs.length - 1} more` : undefined}
+            onPick={pickInputs}
+          />
+          <Picker label="Output folder" value={outputDir} onPick={pickOutputDir} />
+
+          <button
+            onClick={run}
+            disabled={!canRun}
+            className="mt-2 rounded-md bg-blue-600 disabled:bg-neutral-800 disabled:text-neutral-500 py-2 font-medium"
+          >
+            {running ? "Processing…" : `Watermark ${inputs.length || ""} file${inputs.length === 1 ? "" : "s"}`}
+          </button>
+
+          {summary && (
+            <p className="text-sm text-neutral-300">
+              {summary.succeeded} succeeded, {summary.failed} failed, {summary.skipped} skipped (of {summary.total}).
+            </p>
+          )}
+
+          <div className="flex-1 overflow-y-auto rounded-md border border-neutral-800 divide-y divide-neutral-800">
+            {inputs.map((path) => (
+              <div key={path} className="px-3 py-2 text-xs flex items-center justify-between gap-2">
+                <span className="truncate">{fileName(path)}</span>
+                <StatusBadge status={statuses[path]} />
+              </div>
+            ))}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function Picker({
+  label,
+  value,
+  extra,
+  onPick,
+}: {
+  label: string;
+  value: string | null;
+  extra?: string;
+  onPick: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-xs uppercase tracking-wide text-neutral-500">{label}</span>
+      <button
+        onClick={onPick}
+        className="text-left rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2 text-sm hover:border-neutral-700"
+      >
+        {value ? (
+          <span className="truncate block">
+            {fileName(value)} {extra && <span className="text-neutral-500">{extra}</span>}
+          </span>
+        ) : (
+          <span className="text-neutral-500">Click to choose…</span>
+        )}
+      </button>
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status?: FileStatus }) {
+  if (!status) return <span className="text-neutral-600">pending</span>;
+  switch (status.status) {
+    case "queued":
+      return <span className="text-neutral-500">queued</span>;
+    case "processing":
+      return (
+        <span className="text-blue-400">
+          {status.fraction !== undefined ? `${Math.round(status.fraction * 100)}%` : "processing"}
+        </span>
+      );
+    case "done":
+      return <span className="text-green-400">done</span>;
+    case "failed":
+      return (
+        <span className="text-red-400" title={status.detail}>
+          failed
+        </span>
+      );
+    case "skipped":
+      return (
+        <span className="text-yellow-400" title={status.detail}>
+          skipped
+        </span>
+      );
+  }
+}

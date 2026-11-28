@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/markit-core",
+    "crates/markit-video",
+    "crates/markit-batch",
+    "crates/markit-cli",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+authors = ["markit"]
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+image = "0.25"
+rayon = "1.10"
+walkdir = "2"
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

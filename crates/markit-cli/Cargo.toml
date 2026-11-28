@@ -1,0 +1,17 @@
+[package]
+name = "markit-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "markit"
+path = "src/main.rs"
+
+[dependencies]
+markit-core = { path = "../markit-core" }
+markit-batch = { path = "../markit-batch" }
+clap = { version = "4", features = ["derive"] }
+walkdir = { workspace = true }

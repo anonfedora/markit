@@ -1,0 +1,14 @@
+[package]
+name = "markit-batch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+markit-core = { path = "../markit-core" }
+markit-video = { path = "../markit-video" }
+rayon = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

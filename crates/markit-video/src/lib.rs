@@ -1,0 +1,237 @@
+//! Video watermarking: shells out to a system/bundled `ffmpeg`/`ffprobe`
+//! so we don't have to link libav directly. Uses the same relative
+//! (percentage-based) [`markit_core::Placement`] as the image pipeline.
+
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+pub use markit_core::Placement;
+
+#[derive(Debug, thiserror::Error)]
+pub enum VideoError {
+    #[error("failed to run `{0}`: {1}")]
+    Spawn(String, std::io::Error),
+    #[error("{0} exited with a non-zero status")]
+    NonZeroExit(String),
+    #[error("could not parse ffprobe output: {0}")]
+    Probe(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoInfo {
+    pub width: u32,
+    pub height: u32,
+    pub duration_secs: f64,
+    /// Video bitrate in bits/sec, when ffprobe can report one.
+    pub bitrate: Option<u64>,
+    pub has_audio: bool,
+}
+
+/// Binaries used to probe/transcode. Defaults to whatever is on `PATH`;
+/// point these at bundled sidecar binaries in the desktop app.
+#[derive(Debug, Clone)]
+pub struct Ffmpeg {
+    pub ffmpeg_bin: String,
+    pub ffprobe_bin: String,
+}
+
+impl Default for Ffmpeg {
+    fn default() -> Self {
+        Self {
+            ffmpeg_bin: "ffmpeg".to_string(),
+            ffprobe_bin: "ffprobe".to_string(),
+        }
+    }
+}
+
+impl Ffmpeg {
+    pub fn probe(&self, input: &Path) -> Result<VideoInfo, VideoError> {
+        let output = Command::new(&self.ffprobe_bin)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=width,height,codec_type,bit_rate:format=duration,bit_rate",
+                "-of",
+                "json",
+            ])
+            .arg(input)
+            .output()
+            .map_err(|e| VideoError::Spawn(self.ffprobe_bin.clone(), e))?;
+
+        if !output.status.success() {
+            return Err(VideoError::NonZeroExit(self.ffprobe_bin.clone()));
+        }
+
+        parse_probe_json(&output.stdout)
+    }
+
+    /// Watermarks `input`, writing the result to `output`. `progress` is
+    /// called with a 0.0-1.0 fraction as ffmpeg reports encode progress.
+    pub fn watermark_video(
+        &self,
+        input: &Path,
+        watermark_png: &Path,
+        placement: &Placement,
+        output: &Path,
+        mut progress: impl FnMut(f32),
+    ) -> Result<(), VideoError> {
+        let info = self.probe(input)?;
+
+        let filter = build_filter(placement);
+        let video_bitrate = info.bitrate.unwrap_or(6_000_000);
+
+        let mut args: Vec<String> = vec![
+            "-y".into(),
+            "-i".into(),
+            input.to_string_lossy().into_owned(),
+            "-i".into(),
+            watermark_png.to_string_lossy().into_owned(),
+            "-filter_complex".into(),
+            filter,
+            "-map".into(),
+            "0:a?".into(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-b:v".into(),
+            video_bitrate.to_string(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ];
+        if info.has_audio {
+            args.extend(["-c:a".into(), "copy".into()]);
+        }
+        args.extend([
+            "-progress".into(),
+            "pipe:1".into(),
+            "-nostats".into(),
+            "-loglevel".into(),
+            "error".into(),
+            output.to_string_lossy().into_owned(),
+        ]);
+
+        let mut child = Command::new(&self.ffmpeg_bin)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| VideoError::Spawn(self.ffmpeg_bin.clone(), e))?;
+
+        if let Some(stdout) = child.stdout.take() {
+            let duration = info.duration_secs.max(0.001);
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(ms) = line.strip_prefix("out_time_ms=") {
+                    if let Ok(us) = ms.trim().parse::<i64>() {
+                        let secs = us as f64 / 1_000_000.0;
+                        progress((secs / duration).clamp(0.0, 1.0) as f32);
+                    }
+                } else if line.trim() == "progress=end" {
+                    progress(1.0);
+                }
+            }
+        }
+
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(VideoError::NonZeroExit(self.ffmpeg_bin.clone()));
+        }
+        Ok(())
+    }
+}
+
+/// Builds the `-filter_complex` graph: scales the watermark (input 1)
+/// relative to the main video's width via `scale2ref`, applies the
+/// opacity multiplier, then overlays it centered on `(x_pct, y_pct)`.
+fn build_filter(placement: &Placement) -> String {
+    let scale = placement.scale_pct.clamp(0.01, 1.0);
+    let opacity = placement.opacity.clamp(0.0, 1.0);
+    let x = placement.x_pct.clamp(0.0, 1.0);
+    let y = placement.y_pct.clamp(0.0, 1.0);
+
+    format!(
+        "[1:v]format=rgba,colorchannelmixer=aa={opacity}[wmo];\
+         [wmo][0:v]scale2ref=w=main_w*{scale}:h=-1[wm][base];\
+         [base][wm]overlay=x=W*{x}-w/2:y=H*{y}-h/2:format=auto"
+    )
+}
+
+fn parse_probe_json(bytes: &[u8]) -> Result<VideoInfo, VideoError> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| VideoError::Probe(e.to_string()))?;
+
+    let streams = value["streams"]
+        .as_array()
+        .ok_or_else(|| VideoError::Probe("missing `streams`".into()))?;
+
+    let video = streams
+        .iter()
+        .find(|s| s["codec_type"] == "video")
+        .ok_or_else(|| VideoError::Probe("no video stream".into()))?;
+
+    let width = video["width"]
+        .as_u64()
+        .ok_or_else(|| VideoError::Probe("missing width".into()))? as u32;
+    let height = video["height"]
+        .as_u64()
+        .ok_or_else(|| VideoError::Probe("missing height".into()))? as u32;
+
+    let has_audio = streams.iter().any(|s| s["codec_type"] == "audio");
+
+    let duration_secs = value["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+
+    let bitrate = value["format"]["bit_rate"]
+        .as_str()
+        .and_then(|s| s.parse::<u64>().ok())
+        .or_else(|| video["bit_rate"].as_str().and_then(|s| s.parse::<u64>().ok()));
+
+    Ok(VideoInfo {
+        width,
+        height,
+        duration_secs,
+        bitrate,
+        has_audio,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_uses_placement_values() {
+        let placement = Placement {
+            x_pct: 0.5,
+            y_pct: 0.92,
+            scale_pct: 0.18,
+            opacity: 0.8,
+        };
+        let filter = build_filter(&placement);
+        assert!(filter.contains("aa=0.8"));
+        assert!(filter.contains("main_w*0.18"));
+        assert!(filter.contains("x=W*0.5-w/2"));
+        assert!(filter.contains("y=H*0.92-h/2"));
+    }
+
+    #[test]
+    fn parses_probe_json() {
+        let json = br#"{
+            "streams": [
+                {"codec_type": "video", "width": 1920, "height": 1080, "bit_rate": "5000000"},
+                {"codec_type": "audio"}
+            ],
+            "format": {"duration": "12.5", "bit_rate": "5200000"}
+        }"#;
+        let info = parse_probe_json(json).unwrap();
+        assert_eq!(info.width, 1920);
+        assert_eq!(info.height, 1080);
+        assert_eq!(info.duration_secs, 12.5);
+        assert_eq!(info.bitrate, Some(5_200_000));
+        assert!(info.has_audio);
+    }
+}

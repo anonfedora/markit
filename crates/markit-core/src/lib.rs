@@ -1,0 +1,250 @@
+//! Image watermark compositing: overlays a logo onto an image at a
+//! relative (percentage-based) position so the same placement works
+//! across a batch of images with different dimensions.
+
+use std::io::Cursor;
+use std::path::Path;
+
+use image::{
+    imageops::{resize, FilterType},
+    DynamicImage, ImageFormat, Rgba, RgbaImage,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum MarkitError {
+    #[error("image error: {0}")]
+    Image(#[from] image::ImageError),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("could not determine image format for this file")]
+    UnknownFormat,
+}
+
+/// Watermark placement, expressed as fractions of the target image's
+/// dimensions so one setting applies consistently across a batch of
+/// differently-sized images.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Placement {
+    /// Horizontal center of the watermark, as a fraction of image width (0.0-1.0).
+    pub x_pct: f32,
+    /// Vertical center of the watermark, as a fraction of image height (0.0-1.0).
+    pub y_pct: f32,
+    /// Watermark width as a fraction of the image width (0.0-1.0); height scales to match.
+    pub scale_pct: f32,
+    /// Opacity multiplier applied on top of the watermark's own alpha channel (0.0-1.0).
+    pub opacity: f32,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            x_pct: 0.5,
+            y_pct: 0.92,
+            scale_pct: 0.18,
+            opacity: 1.0,
+        }
+    }
+}
+
+/// JPEG re-encode quality (1-100). Other formats are re-encoded losslessly.
+pub const DEFAULT_JPEG_QUALITY: u8 = 95;
+
+pub fn load_watermark(path: &Path) -> Result<RgbaImage, MarkitError> {
+    Ok(image::open(path)?.to_rgba8())
+}
+
+/// Composites `watermark` onto `base` in place, following `placement`.
+pub fn composite(base: &mut RgbaImage, watermark: &RgbaImage, placement: &Placement) {
+    let (base_w, base_h) = (base.width() as f32, base.height() as f32);
+
+    let target_w = (base_w * placement.scale_pct.clamp(0.0, 1.0)).max(1.0) as u32;
+    let aspect = watermark.height() as f32 / watermark.width() as f32;
+    let target_h = ((target_w as f32) * aspect).max(1.0) as u32;
+
+    let resized = if (target_w, target_h) == (watermark.width(), watermark.height()) {
+        watermark.clone()
+    } else {
+        resize(watermark, target_w, target_h, FilterType::Lanczos3)
+    };
+
+    let center_x = base_w * placement.x_pct.clamp(0.0, 1.0);
+    let center_y = base_h * placement.y_pct.clamp(0.0, 1.0);
+    let top_left_x = (center_x - target_w as f32 / 2.0)
+        .round()
+        .clamp(0.0, (base_w - target_w as f32).max(0.0)) as i64;
+    let top_left_y = (center_y - target_h as f32 / 2.0)
+        .round()
+        .clamp(0.0, (base_h - target_h as f32).max(0.0)) as i64;
+
+    let opacity = placement.opacity.clamp(0.0, 1.0);
+
+    for (wx, wy, wp) in resized.enumerate_pixels() {
+        let bx = top_left_x + wx as i64;
+        let by = top_left_y + wy as i64;
+        if bx < 0 || by < 0 || bx >= base.width() as i64 || by >= base.height() as i64 {
+            continue;
+        }
+        let alpha = (wp.0[3] as f32 / 255.0) * opacity;
+        if alpha <= 0.0 {
+            continue;
+        }
+        let base_px = base.get_pixel(bx as u32, by as u32);
+        let blended = blend(*base_px, *wp, alpha);
+        base.put_pixel(bx as u32, by as u32, blended);
+    }
+}
+
+fn blend(base: Rgba<u8>, over: Rgba<u8>, alpha: f32) -> Rgba<u8> {
+    let mut out = [0u8; 4];
+    for c in 0..3 {
+        let b = base.0[c] as f32;
+        let o = over.0[c] as f32;
+        out[c] = (o * alpha + b * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8;
+    }
+    out[3] = base.0[3];
+    Rgba(out)
+}
+
+/// Watermarks an in-memory image, preserving its original format and
+/// dimensions. Returns the encoded bytes and the detected format (so the
+/// caller can pick a matching file extension).
+pub fn watermark_bytes(
+    source: &[u8],
+    watermark: &RgbaImage,
+    placement: &Placement,
+    jpeg_quality: u8,
+) -> Result<(Vec<u8>, ImageFormat), MarkitError> {
+    let format = image::guess_format(source)?;
+    let decoded = image::load_from_memory_with_format(source, format)?;
+    let had_alpha = decoded.color().has_alpha();
+
+    let mut base = decoded.to_rgba8();
+    composite(&mut base, watermark, placement);
+
+    let mut out = Cursor::new(Vec::new());
+    match format {
+        ImageFormat::Jpeg => {
+            // JPEG has no alpha channel; flatten onto the original RGB first.
+            let rgb = DynamicImage::ImageRgba8(base).to_rgb8();
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality);
+            encoder.encode_image(&rgb)?;
+        }
+        other if !had_alpha => {
+            // Don't introduce an alpha channel the source never had.
+            DynamicImage::ImageRgba8(base).to_rgb8().write_to(&mut out, other)?;
+        }
+        other => {
+            base.write_to(&mut out, other)?;
+        }
+    }
+
+    Ok((out.into_inner(), format))
+}
+
+/// Watermarks a file on disk, writing the result to `output_path`.
+/// `output_path` should already carry the correct extension for the
+/// detected format (see [`watermark_bytes`]'s returned [`ImageFormat`]
+/// if you need to pick one dynamically).
+pub fn watermark_file(
+    input_path: &Path,
+    watermark: &RgbaImage,
+    placement: &Placement,
+    output_path: &Path,
+    jpeg_quality: u8,
+) -> Result<ImageFormat, MarkitError> {
+    let source = std::fs::read(input_path)?;
+    let (bytes, format) = watermark_bytes(&source, watermark, placement, jpeg_quality)?;
+    std::fs::write(output_path, bytes)?;
+    Ok(format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid_rgba(w: u32, h: u32, px: Rgba<u8>) -> RgbaImage {
+        RgbaImage::from_pixel(w, h, px)
+    }
+
+    #[test]
+    fn composite_preserves_dimensions() {
+        let mut base = solid_rgba(400, 200, Rgba([10, 10, 10, 255]));
+        let watermark = solid_rgba(100, 50, Rgba([255, 255, 255, 255]));
+        let placement = Placement::default();
+
+        composite(&mut base, &watermark, &placement);
+
+        assert_eq!(base.width(), 400);
+        assert_eq!(base.height(), 200);
+    }
+
+    #[test]
+    fn composite_places_watermark_near_bottom_center() {
+        let mut base = solid_rgba(400, 200, Rgba([0, 0, 0, 255]));
+        let watermark = solid_rgba(40, 20, Rgba([255, 0, 0, 255]));
+        let placement = Placement::default(); // x: 0.5, y: 0.92
+
+        composite(&mut base, &watermark, &placement);
+
+        // Center of the image should remain untouched...
+        assert_eq!(*base.get_pixel(200, 10), Rgba([0, 0, 0, 255]));
+        // ...while a point under the watermark's expected position picks up its color.
+        let expect_x = 200u32;
+        let expect_y = (200.0 * 0.92) as u32;
+        assert_eq!(*base.get_pixel(expect_x, expect_y), Rgba([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn zero_opacity_leaves_image_untouched() {
+        let mut base = solid_rgba(100, 100, Rgba([5, 5, 5, 255]));
+        let watermark = solid_rgba(100, 100, Rgba([255, 255, 255, 255]));
+        let placement = Placement {
+            x_pct: 0.5,
+            y_pct: 0.5,
+            scale_pct: 1.0,
+            opacity: 0.0,
+        };
+
+        composite(&mut base, &watermark, &placement);
+
+        assert_eq!(*base.get_pixel(50, 50), Rgba([5, 5, 5, 255]));
+    }
+
+    #[test]
+    fn roundtrip_png_preserves_dimensions_and_format() {
+        let img = DynamicImage::ImageRgba8(solid_rgba(64, 48, Rgba([1, 2, 3, 255])));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::Png).unwrap();
+
+        let watermark = solid_rgba(10, 10, Rgba([255, 255, 255, 255]));
+        let (bytes, format) = watermark_bytes(
+            buf.get_ref(),
+            &watermark,
+            &Placement::default(),
+            DEFAULT_JPEG_QUALITY,
+        )
+        .unwrap();
+
+        assert_eq!(format, ImageFormat::Png);
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(decoded.width(), 64);
+        assert_eq!(decoded.height(), 48);
+    }
+
+    #[test]
+    fn does_not_add_alpha_channel_to_opaque_source() {
+        let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(32, 32, image::Rgb([9, 9, 9])));
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::Png).unwrap();
+
+        let watermark = solid_rgba(8, 8, Rgba([255, 255, 255, 255]));
+        let (bytes, _) =
+            watermark_bytes(buf.get_ref(), &watermark, &Placement::default(), DEFAULT_JPEG_QUALITY)
+                .unwrap();
+
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert!(!decoded.color().has_alpha());
+    }
+}
