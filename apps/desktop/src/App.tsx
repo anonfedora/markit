@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type Placement = { x: number; y: number; scale: number; opacity: number };
@@ -35,6 +35,34 @@ function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
+// Fetches a downscaled data: URL for a file path via the Rust-side
+// `read_image_preview` command, instead of Tauri's asset protocol — so
+// the webview never needs filesystem access of its own to preview a
+// user-picked file that could be located anywhere on disk.
+function useImagePreview(path: string | null) {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!path) {
+      setUrl(null);
+      return;
+    }
+    let cancelled = false;
+    invoke<string>("read_image_preview", { path })
+      .then((dataUrl) => {
+        if (!cancelled) setUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [path]);
+
+  return url;
+}
+
 export default function App() {
   const [watermark, setWatermark] = useState<string | null>(null);
   const [inputs, setInputs] = useState<string[]>([]);
@@ -67,6 +95,8 @@ export default function App() {
   }, []);
 
   const previewSample = inputs.find(isImage) ?? null;
+  const samplePreviewUrl = useImagePreview(previewSample);
+  const watermarkPreviewUrl = useImagePreview(watermark);
 
   const pickWatermark = useCallback(async () => {
     const path = await invoke<string | null>("pick_watermark");
@@ -151,9 +181,9 @@ export default function App() {
             ref={previewRef}
             className="relative flex-1 min-h-[420px] rounded-lg bg-neutral-900 border border-neutral-800 overflow-hidden select-none"
             style={
-              previewSample
+              samplePreviewUrl
                 ? {
-                    backgroundImage: `url(${convertFileSrc(previewSample)})`,
+                    backgroundImage: `url(${samplePreviewUrl})`,
                     backgroundSize: "contain",
                     backgroundPosition: "center",
                     backgroundRepeat: "no-repeat",
@@ -161,16 +191,18 @@ export default function App() {
                 : undefined
             }
           >
-            {!previewSample && (
+            {!samplePreviewUrl && (
               <div className="absolute inset-0 flex items-center justify-center text-neutral-600 text-sm px-8 text-center">
                 {inputs.length === 0
                   ? "Choose files to see a preview"
-                  : "First selected file is a video — preview shows placement only"}
+                  : previewSample
+                    ? "Loading preview…"
+                    : "First selected file is a video — preview shows placement only"}
               </div>
             )}
-            {watermark && (
+            {watermarkPreviewUrl && (
               <img
-                src={convertFileSrc(watermark)}
+                src={watermarkPreviewUrl}
                 onPointerDown={onWatermarkPointerDown}
                 draggable={false}
                 className="absolute cursor-move"

@@ -1,10 +1,42 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use base64::Engine;
 use markit_batch::{run_batch as run_batch_job, BatchConfig, BatchSummary, JobEvent};
 use markit_core::Placement;
 use markit_video::Ffmpeg;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_dialog::DialogExt;
+
+/// Largest dimension a preview image is downscaled to before being sent to
+/// the frontend. Previews render in a few-hundred-pixel box, so there's no
+/// reason to ship a multi-megabyte original over IPC.
+const PREVIEW_MAX_DIMENSION: u32 = 1000;
+
+/// Reads an image file and returns it as a `data:` URL, downscaled to fit
+/// within [`PREVIEW_MAX_DIMENSION`]. Used instead of Tauri's asset
+/// protocol (`convertFileSrc`) so the webview never needs filesystem
+/// access of its own — the backend already has it, and this avoids
+/// granting a broad `assetProtocol.scope` just to preview user-picked
+/// files that can be located anywhere on disk.
+pub fn image_preview_data_url(path: &Path) -> Result<String, String> {
+    let img = image::open(path).map_err(|e| e.to_string())?;
+    let img = if img.width() > PREVIEW_MAX_DIMENSION || img.height() > PREVIEW_MAX_DIMENSION {
+        img.resize(
+            PREVIEW_MAX_DIMENSION,
+            PREVIEW_MAX_DIMENSION,
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        img
+    };
+
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.get_ref());
+    Ok(format!("data:image/png;base64,{encoded}"))
+}
 
 const IMAGE_VIDEO_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "mp4", "mov", "mkv", "avi", "webm", "m4v",
@@ -91,6 +123,13 @@ async fn pick_inputs(app: AppHandle) -> Vec<String> {
 }
 
 #[tauri::command]
+async fn read_image_preview(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || image_preview_data_url(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn pick_output_dir(app: AppHandle) -> Option<String> {
     app.dialog()
         .file()
@@ -150,8 +189,61 @@ pub fn run() {
             pick_watermark,
             pick_inputs,
             pick_output_dir,
+            read_image_preview,
             run_batch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    fn write_png(dir: &Path, name: &str, w: u32, h: u32) -> PathBuf {
+        let path = dir.join(name);
+        RgbaImage::from_pixel(w, h, Rgba([10, 20, 30, 255]))
+            .save(&path)
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn preview_downscales_large_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_png(dir.path(), "big.png", 4000, 3000);
+
+        let data_url = image_preview_data_url(&path).unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+
+        let b64 = data_url.strip_prefix("data:image/png;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert!(decoded.width() <= PREVIEW_MAX_DIMENSION);
+        assert!(decoded.height() <= PREVIEW_MAX_DIMENSION);
+        // Aspect ratio preserved (4000x3000 is 4:3).
+        assert_eq!(decoded.width() * 3, decoded.height() * 4);
+    }
+
+    #[test]
+    fn preview_does_not_upscale_small_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_png(dir.path(), "small.png", 200, 80);
+
+        let data_url = image_preview_data_url(&path).unwrap();
+        let b64 = data_url.strip_prefix("data:image/png;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (200, 80));
+    }
+
+    #[test]
+    fn preview_rejects_missing_file() {
+        assert!(image_preview_data_url(Path::new("/no/such/file.png")).is_err());
+    }
 }
