@@ -385,13 +385,22 @@ export default function App() {
             </div>
 
             {/* Fixed min-height so switching modes doesn't shift everything
-                below it — Text mode's content is taller than Image mode's. */}
+                below it — kept small since both branches are now similarly
+                tall (a thumbnail in Image mode, one extra control row in
+                Text mode), rather than leaving a big empty gap either way. */}
             {watermarkMode === "image" ? (
-              <div className="min-h-[168px]">
+              <div className="min-h-[88px] flex flex-col gap-2">
                 <Picker label="PNG, transparent background" value={watermark} onPick={pickWatermark} />
+                {imageWatermarkPreviewUrl && (
+                  <img
+                    src={imageWatermarkPreviewUrl}
+                    alt=""
+                    className="h-10 rounded border border-neutral-800 bg-neutral-900 object-contain self-start px-2"
+                  />
+                )}
               </div>
             ) : (
-              <div className="min-h-[168px] flex flex-col gap-2">
+              <div className="min-h-[88px] flex flex-col gap-2">
                 <textarea
                   value={text}
                   onChange={(e) => setText(e.target.value)}
@@ -411,19 +420,11 @@ export default function App() {
                       </option>
                     ))}
                   </select>
-                  <input
-                    type="color"
-                    value={textColorHex}
-                    onChange={(e) => setTextColorHex(e.target.value)}
-                    className="w-10 h-9 rounded-md border border-neutral-800 bg-neutral-900"
-                  />
-                </div>
-                <div className="flex gap-2">
                   <button
                     onClick={() => setBold((b) => !b)}
                     disabled={currentFontCapability ? !currentFontCapability.bold : false}
                     title={currentFontCapability?.bold === false ? "This font has no bold weight" : undefined}
-                    className={`flex-1 rounded-md border py-1.5 text-sm font-bold disabled:opacity-30 disabled:cursor-not-allowed ${
+                    className={`w-9 rounded-md border text-sm font-bold disabled:opacity-30 disabled:cursor-not-allowed ${
                       bold ? "border-blue-500 bg-blue-600" : "border-neutral-800 bg-neutral-900 text-neutral-400"
                     }`}
                   >
@@ -433,12 +434,18 @@ export default function App() {
                     onClick={() => setItalic((i) => !i)}
                     disabled={currentFontCapability ? !currentFontCapability.italic : false}
                     title={currentFontCapability?.italic === false ? "This font has no italic style" : undefined}
-                    className={`flex-1 rounded-md border py-1.5 text-sm italic disabled:opacity-30 disabled:cursor-not-allowed ${
+                    className={`w-9 rounded-md border text-sm italic disabled:opacity-30 disabled:cursor-not-allowed ${
                       italic ? "border-blue-500 bg-blue-600" : "border-neutral-800 bg-neutral-900 text-neutral-400"
                     }`}
                   >
                     I
                   </button>
+                  <input
+                    type="color"
+                    value={textColorHex}
+                    onChange={(e) => setTextColorHex(e.target.value)}
+                    className="w-9 rounded-md border border-neutral-800 bg-neutral-900"
+                  />
                 </div>
               </div>
             )}
