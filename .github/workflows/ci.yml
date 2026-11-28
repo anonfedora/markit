@@ -61,7 +61,16 @@ jobs:
 
       - name: Install ffmpeg (Windows)
         if: matrix.os == 'windows-latest'
-        run: choco install ffmpeg -y
+        shell: bash
+        run: |
+          choco install ffmpeg -y
+          # Chocolatey puts a tiny shim on PATH, not the real binary — it
+          # breaks the moment it's copied elsewhere (confirmed by a real CI
+          # failure), and some test code also invokes plain `ffmpeg`/
+          # `ffprobe` directly. Point PATH at the real binaries' directory,
+          # ahead of choco's shim dir, so every invocation this job makes
+          # uses the one that actually works.
+          echo "C:/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg/bin" >> "$GITHUB_PATH"
 
       - name: Stage ffmpeg sidecar for the app build
         shell: bash

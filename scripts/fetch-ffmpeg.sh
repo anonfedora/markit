@@ -46,6 +46,19 @@ for name in ffmpeg ffprobe; do
     echo "error: '$name' not found on PATH. Install it first (e.g. \`brew install ffmpeg\`)." >&2
     exit 1
   fi
+  # Chocolatey installs a tiny shim executable on PATH, not the real
+  # binary — copying the shim breaks once it's moved out of its original
+  # install location (it can no longer find what it redirects to; confirmed
+  # by a real CI failure: "Cannot find file at '..\lib\ffmpeg\tools\...'").
+  # Resolve straight to choco's actual binary when present.
+  case "$TRIPLE" in
+    *windows*)
+      choco_real="/c/ProgramData/chocolatey/lib/${name}/tools/${name}/bin/${name}.exe"
+      if [ -f "$choco_real" ]; then
+        src="$choco_real"
+      fi
+      ;;
+  esac
   dest="$BIN_DIR/${name}-${TRIPLE}${SUFFIX}"
   cp "$(readlink -f "$src" 2>/dev/null || greadlink -f "$src" 2>/dev/null || echo "$src")" "$dest" 2>/dev/null || cp "$src" "$dest"
   chmod +x "$dest"
