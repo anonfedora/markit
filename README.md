@@ -1,0 +1,110 @@
+# markit
+
+Batch-watermark images and videos — a Tauri 2 + Rust desktop app (with a
+companion CLI), built to process hundreds of files quickly while
+preserving their original dimensions, format, and quality.
+
+## Features
+
+**Batch processing**
+- Images (PNG, JPEG, BMP, TIFF, WebP) and videos (MP4, MOV, MKV, AVI, WebM,
+  M4V) in a single run
+- Parallel by default — images process on a wide thread pool sized to your
+  CPU, video transcodes (heavier per-file) run on a narrower pool so a
+  mixed batch doesn't bottleneck on video
+- Drag-and-drop a folder or a selection of files onto the app (a dropped
+  folder expands to its supported contents), or use the native file picker
+- Cancel a running batch at any point — files already in progress finish,
+  nothing new starts
+- Retry only the files that failed, without re-running the ones that
+  already succeeded
+- "Show in folder" opens the output directory once a batch completes
+
+**Watermarking**
+- **Image logo**: any PNG with a transparent background
+- **Text**: six bundled font families (Sans/Roboto, Serif/Merriweather,
+  Mono/Roboto Mono, Display/Abril Fatface, Libre Franklin, Raleway) with
+  bold/italic where the font actually has that style, custom color, and
+  multi-line text
+- Placement, size, and opacity are set by dragging directly on a live
+  preview, as **relative** (percentage-based) values — so one placement
+  applies correctly across a batch of images with completely different
+  dimensions, instead of a fixed pixel position
+- Same engine and placement model for both images and video (the overlay
+  is rendered once, then composited onto images or fed to ffmpeg's overlay
+  filter for video)
+
+**Format & quality preservation**
+- Output dimensions are always exactly preserved — the watermark is
+  composited onto the existing canvas, never resized or cropped
+- Lossless formats (PNG, BMP, TIFF) stay pixel-perfect outside the
+  watermarked region, including not gaining an alpha channel they didn't
+  have
+- JPEG quality is configurable (re-encoding is unavoidable for a lossy
+  format, visually equivalent at the default of 95, not byte-identical)
+- Video is re-encoded at the source's own measured bitrate with audio
+  stream-copied unchanged where possible
+
+**Settings**
+- Watermark choice and styling, placement, output folder, and JPEG quality
+  persist across restarts
+
+**Cross-platform**
+- macOS, Windows, and Linux via Tauri 2
+- ffmpeg/ffprobe ship as bundled sidecar binaries — end users don't need
+  ffmpeg installed themselves (see [Development](#development) for how
+  this is staged locally)
+
+## Repository layout
+
+```
+crates/
+  markit-core    image compositing, text rendering, format handling
+  markit-video   ffmpeg/ffprobe wrapper for video watermarking
+  markit-batch   dispatches a batch across concurrent worker pools
+  markit-cli     `markit` binary — batch watermarking from the command line
+apps/
+  desktop        the Tauri 2 + React/TypeScript app
+scripts/
+  fetch-ffmpeg.sh  stages the ffmpeg sidecar for local dev/CI
+docs/
+  THIRD-PARTY-NOTICES.md  licensing notes for bundled ffmpeg/fonts
+```
+
+## Development
+
+Prerequisites: Rust (stable), Node 22+, and `ffmpeg`/`ffprobe` available
+locally (e.g. `brew install ffmpeg` on macOS) to stage the sidecar.
+
+```sh
+./scripts/fetch-ffmpeg.sh        # stages ffmpeg/ffprobe for the app build
+cd apps/desktop
+npm install
+npm run tauri dev                # launch the app
+```
+
+Run the test suite (Rust unit + integration tests, including real
+end-to-end batches through actual image/video files):
+
+```sh
+cargo test --workspace
+```
+
+Build the CLI directly:
+
+```sh
+cargo run -p markit-cli -- --input <dir> --watermark <logo.png> --output <dir>
+# or a text watermark:
+cargo run -p markit-cli -- --input <dir> --text "© 2024" --font serif --output <dir>
+```
+
+CI (`.github/workflows/ci.yml`) builds and tests the full workspace on
+Linux, Windows, and macOS on every push/PR.
+
+## License notes
+
+Bundled fonts and the ffmpeg sidecar carry their own licenses (Apache 2.0
+and SIL OFL for fonts; ffmpeg is typically GPL when built with libx264,
+which this project's sidecar is) — see
+[`docs/THIRD-PARTY-NOTICES.md`](docs/THIRD-PARTY-NOTICES.md) and
+[`crates/markit-core/assets/fonts/README.md`](crates/markit-core/assets/fonts/README.md).
