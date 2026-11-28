@@ -44,6 +44,41 @@ const IMAGE_VIDEO_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "mp4", "mov", "mkv", "avi", "webm", "m4v",
 ];
 
+fn is_supported_media(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| IMAGE_VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Resolves drag-and-dropped paths into a flat list of media files: a
+/// dropped folder expands to its (non-recursive) supported contents, a
+/// dropped file passes through if it's a supported type, anything else
+/// (an unsupported file, a nested folder's contents) is silently skipped
+/// — the same filtering the native file-picker dialog already applies via
+/// its extension filter.
+#[tauri::command]
+fn expand_dropped_paths(paths: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in paths {
+        let path = PathBuf::from(&raw);
+        if path.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&path) {
+                let mut children: Vec<PathBuf> = entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && is_supported_media(p))
+                    .collect();
+                children.sort();
+                out.extend(children.into_iter().map(|p| p.to_string_lossy().into_owned()));
+            }
+        } else if path.is_file() && is_supported_media(&path) {
+            out.push(raw);
+        }
+    }
+    out
+}
+
 /// Resolves a bundled sidecar binary (declared under `bundle.externalBin`
 /// in tauri.conf.json). Tauri's build script copies the
 /// `<name>-<target-triple>[.exe]` file next to the compiled app executable,
@@ -232,6 +267,7 @@ pub fn run() {
             render_text_preview,
             font_capabilities,
             reveal_output_folder,
+            expand_dropped_paths,
             run_batch,
         ])
         .run(tauri::generate_context!())
@@ -249,6 +285,40 @@ mod tests {
             .save(&path)
             .unwrap();
         path
+    }
+
+    #[test]
+    fn expand_dropped_paths_expands_folder_and_filters_by_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        write_png(dir.path(), "a.png", 4, 4);
+        write_png(dir.path(), "b.png", 4, 4);
+        std::fs::write(dir.path().join("notes.txt"), "not media").unwrap();
+
+        let result = expand_dropped_paths(vec![dir.path().to_string_lossy().into_owned()]);
+
+        assert_eq!(result.len(), 2, "expected only the two .png files: {result:?}");
+        assert!(result.iter().all(|p| p.ends_with(".png")));
+    }
+
+    #[test]
+    fn expand_dropped_paths_passes_through_a_single_supported_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = write_png(dir.path(), "logo.png", 4, 4);
+
+        let result = expand_dropped_paths(vec![file.to_string_lossy().into_owned()]);
+
+        assert_eq!(result, vec![file.to_string_lossy().into_owned()]);
+    }
+
+    #[test]
+    fn expand_dropped_paths_skips_unsupported_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("readme.txt");
+        std::fs::write(&file, "hello").unwrap();
+
+        let result = expand_dropped_paths(vec![file.to_string_lossy().into_owned()]);
+
+        assert!(result.is_empty());
     }
 
     #[test]

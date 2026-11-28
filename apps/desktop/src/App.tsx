@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 type Placement = { x: number; y: number; scale: number; opacity: number };
 
@@ -144,6 +145,9 @@ export default function App() {
 
   const previewRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const watermarkDropRef = useRef<HTMLDivElement>(null);
+  const inputsDropRef = useRef<HTMLDivElement>(null);
+  const [dragOverZone, setDragOverZone] = useState<"watermark" | "inputs" | null>(null);
 
   useEffect(() => {
     const unlisten = listen<JobEvent>("batch-event", (event) => {
@@ -173,6 +177,59 @@ export default function App() {
       );
     });
   }, []);
+
+  // Tauri's drag-drop event is window-level, not element-level, and reports
+  // positions in physical pixels — hit-test it against each drop zone's
+  // bounding rect (converted to logical pixels) to decide where a drop
+  // should land, and to drive hover highlighting.
+  useEffect(() => {
+    const hitTest = (ref: React.RefObject<HTMLElement | null>, physX: number, physY: number) => {
+      const el = ref.current;
+      if (!el) return false;
+      const scale = window.devicePixelRatio || 1;
+      const rect = el.getBoundingClientRect();
+      const x = physX / scale;
+      const y = physY / scale;
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+
+    let unlisten: (() => void) | undefined;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "leave") {
+          setDragOverZone(null);
+          return;
+        }
+
+        const { x, y } = payload.position;
+        const zone: "watermark" | "inputs" =
+          watermarkMode === "image" && hitTest(watermarkDropRef, x, y) ? "watermark" : "inputs";
+
+        if (payload.type === "drop") {
+          setDragOverZone(null);
+          if (zone === "watermark") {
+            const png = payload.paths.find((p) => p.toLowerCase().endsWith(".png"));
+            if (png) setWatermark(png);
+          } else {
+            invoke<string[]>("expand_dropped_paths", { paths: payload.paths }).then((expanded) => {
+              if (expanded.length) {
+                setInputs(expanded);
+                setStatuses({});
+                setSummary(null);
+              }
+            });
+          }
+        } else {
+          setDragOverZone(zone);
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+
+    return () => unlisten?.();
+  }, [watermarkMode]);
 
   const currentFontCapability = fontCapabilities[family];
 
@@ -389,7 +446,12 @@ export default function App() {
                 tall (a thumbnail in Image mode, one extra control row in
                 Text mode), rather than leaving a big empty gap either way. */}
             {watermarkMode === "image" ? (
-              <div className="min-h-[88px] flex flex-col gap-2">
+              <div
+                ref={watermarkDropRef}
+                className={`min-h-[88px] flex flex-col gap-2 rounded-md transition-shadow ${
+                  dragOverZone === "watermark" ? "ring-2 ring-blue-500" : ""
+                }`}
+              >
                 <Picker label="PNG, transparent background" value={watermark} onPick={pickWatermark} />
                 {imageWatermarkPreviewUrl && (
                   <img
@@ -450,12 +512,17 @@ export default function App() {
               </div>
             )}
           </div>
-          <Picker
-            label={`Input files${inputs.length ? ` (${inputs.length} selected)` : ""}`}
-            value={inputs[0] ?? null}
-            extra={inputs.length > 1 ? `+${inputs.length - 1} more` : undefined}
-            onPick={pickInputs}
-          />
+          <div
+            ref={inputsDropRef}
+            className={`rounded-md transition-shadow ${dragOverZone === "inputs" ? "ring-2 ring-blue-500" : ""}`}
+          >
+            <Picker
+              label={`Input files or drop them here${inputs.length ? ` (${inputs.length} selected)` : ""}`}
+              value={inputs[0] ?? null}
+              extra={inputs.length > 1 ? `+${inputs.length - 1} more` : undefined}
+              onPick={pickInputs}
+            />
+          </div>
           <Picker label="Output folder" value={outputDir} onPick={pickOutputDir} />
 
           <button
