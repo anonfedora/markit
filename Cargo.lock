@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "markit-batch"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "markit-core",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "markit-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "markit-batch",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "markit-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "markit-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -2676,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "markit-video"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "markit-core",
  "serde",
