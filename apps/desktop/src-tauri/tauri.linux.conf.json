@@ -2,7 +2,7 @@
   "bundle": {
     "linux": {
       "deb": {
-        "depends": ["libheif1"]
+        "depends": ["libheif1", "libheif-plugin-libde265"]
       },
       "rpm": {
         "depends": ["libheif"]

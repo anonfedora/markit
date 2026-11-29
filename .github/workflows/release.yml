@@ -72,7 +72,13 @@ jobs:
             libssl-dev \
             pkg-config \
             ffmpeg \
-            libheif-dev
+            libheif-dev \
+            libheif-plugin-libde265
+          # Debian/Ubuntu's libheif loads HEVC decoding as a separate
+          # plugin rather than linking it in directly — without this,
+          # every HEIC decode fails at runtime (confirmed by a real CI
+          # failure: "No decoding plugin installed for this compression
+          # format").
 
       - name: Install ffmpeg + libheif (macOS)
         if: matrix.os == 'macos-latest'
