@@ -12,8 +12,8 @@ pub use markit_core::Placement;
 pub enum VideoError {
     #[error("failed to run `{0}`: {1}")]
     Spawn(String, std::io::Error),
-    #[error("{0} exited with a non-zero status")]
-    NonZeroExit(String),
+    #[error("{0} failed: {1}")]
+    NonZeroExit(String, String),
     #[error("could not parse ffprobe output: {0}")]
     Probe(String),
     #[error("io error: {0}")]
@@ -63,7 +63,10 @@ impl Ffmpeg {
             .map_err(|e| VideoError::Spawn(self.ffprobe_bin.clone(), e))?;
 
         if !output.status.success() {
-            return Err(VideoError::NonZeroExit(self.ffprobe_bin.clone()));
+            return Err(VideoError::NonZeroExit(
+                self.ffprobe_bin.clone(),
+                String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            ));
         }
 
         parse_probe_json(&output.stdout)
@@ -120,6 +123,26 @@ impl Ffmpeg {
             .spawn()
             .map_err(|e| VideoError::Spawn(self.ffmpeg_bin.clone(), e))?;
 
+        // stderr must be drained concurrently with stdout, on its own
+        // thread — ffmpeg writes to both pipes, and with `-loglevel error`
+        // it only writes to stderr when something is actually wrong, but
+        // if that output is ever left unread while we block on stdout
+        // below, ffmpeg blocks trying to write to a full pipe and the
+        // whole batch hangs rather than failing. This also means a
+        // failure now actually says why instead of just "exited
+        // non-zero" — the real ffmpeg error text was previously piped
+        // and then silently discarded, never hung, only because error
+        // output is normally short enough to fit the pipe buffer.
+        let stderr = child.stderr.take();
+        let stderr_thread = std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(stderr) = stderr {
+                use std::io::Read;
+                let _ = BufReader::new(stderr).read_to_string(&mut text);
+            }
+            text
+        });
+
         if let Some(stdout) = child.stdout.take() {
             let duration = info.duration_secs.max(0.001);
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -135,8 +158,12 @@ impl Ffmpeg {
         }
 
         let status = child.wait()?;
+        let stderr_text = stderr_thread.join().unwrap_or_default();
         if !status.success() {
-            return Err(VideoError::NonZeroExit(self.ffmpeg_bin.clone()));
+            return Err(VideoError::NonZeroExit(
+                self.ffmpeg_bin.clone(),
+                stderr_text.trim().to_string(),
+            ));
         }
         Ok(())
     }
