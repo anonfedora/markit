@@ -140,6 +140,57 @@ function useImagePreview(path: string | null) {
   return useMediaPreview(path).url;
 }
 
+// The preview's natural pixel size — needed to work out how much of the
+// preview box is actual image/video content vs. letterboxing (see
+// `containedRect` below). A data: URL decodes instantly from cache, so a
+// plain <img> load is simplest here; no Rust round-trip needed.
+function useNaturalSize(url: string | null) {
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+
+  useEffect(() => {
+    if (!url) {
+      setSize(null);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.onload = () => {
+      if (!cancelled) setSize({ width: img.naturalWidth, height: img.naturalHeight });
+    };
+    img.src = url;
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+
+  return size;
+}
+
+// Where the actual image/video content sits inside a `background-size:
+// contain` box — the box itself almost never matches the media's aspect
+// ratio, so the content is letterboxed (centered, with empty bars on one
+// axis) rather than filling the box edge-to-edge. Placement is defined as
+// a fraction of the media itself (and that's what ffmpeg positions
+// against in the real output), so dragging — and rendering the dragged
+// position — has to be measured against this rect, not the outer box,
+// or "top-left of the video" and "top-left of the box" silently diverge.
+export function containedRect(
+  box: { width: number; height: number },
+  natural: { width: number; height: number } | null,
+) {
+  if (!natural || !natural.width || !natural.height) {
+    return { left: 0, top: 0, width: box.width, height: box.height };
+  }
+  const boxAspect = box.width / box.height;
+  const naturalAspect = natural.width / natural.height;
+  if (naturalAspect > boxAspect) {
+    const height = box.width / naturalAspect;
+    return { left: 0, top: (box.height - height) / 2, width: box.width, height };
+  }
+  const width = box.height * naturalAspect;
+  return { left: (box.width - width) / 2, top: 0, width, height: box.height };
+}
+
 // Debounced data: URL preview for a text watermark, re-rendered via the
 // Rust-side `render_text_preview` command whenever any styling changes.
 function useTextPreview(
@@ -320,6 +371,23 @@ export default function App() {
 
   const previewSample = inputs[0] ?? null;
   const { url: samplePreviewUrl, error: samplePreviewError } = useMediaPreview(previewSample);
+  const sampleNaturalSize = useNaturalSize(samplePreviewUrl);
+
+  // Tracked explicitly (not just read from previewRef on drag/render) so a
+  // window resize recomputes the content rect too, not just a new drag.
+  const [previewBoxSize, setPreviewBoxSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const el = previewRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setPreviewBoxSize({ width, height });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const previewContent = containedRect(previewBoxSize, sampleNaturalSize);
+
   const imageWatermarkPreviewUrl = useImagePreview(watermark);
   const textColor = useMemo(() => hexToRgb(textColorHex), [textColorHex]);
   const textWatermarkPreviewUrl = useTextPreview(text, family, bold, italic, textColor);
@@ -344,13 +412,16 @@ export default function App() {
     if (dir) setOutputDir(dir);
   }, []);
 
-  const moveTo = useCallback((clientX: number, clientY: number) => {
-    const rect = previewRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = clamp((clientX - rect.left) / rect.width, 0, 1);
-    const y = clamp((clientY - rect.top) / rect.height, 0, 1);
-    setPlacement((p) => ({ ...p, x, y }));
-  }, []);
+  const moveTo = useCallback(
+    (clientX: number, clientY: number) => {
+      const rect = previewRef.current?.getBoundingClientRect();
+      if (!rect || !previewContent.width || !previewContent.height) return;
+      const x = clamp((clientX - rect.left - previewContent.left) / previewContent.width, 0, 1);
+      const y = clamp((clientY - rect.top - previewContent.top) / previewContent.height, 0, 1);
+      setPlacement((p) => ({ ...p, x, y }));
+    },
+    [previewContent],
+  );
 
   const onWatermarkPointerDown = useCallback(
     (e: React.PointerEvent) => {
@@ -460,9 +531,9 @@ export default function App() {
                 draggable={false}
                 className="absolute cursor-move"
                 style={{
-                  left: `${placement.x * 100}%`,
-                  top: `${placement.y * 100}%`,
-                  width: `${placement.scale * 100}%`,
+                  left: `${previewContent.left + placement.x * previewContent.width}px`,
+                  top: `${previewContent.top + placement.y * previewContent.height}px`,
+                  width: `${placement.scale * previewContent.width}px`,
                   transform: "translate(-50%, -50%)",
                   opacity: placement.opacity,
                 }}
