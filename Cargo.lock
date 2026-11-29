@@ -2732,6 +2732,7 @@ dependencies = [
 name = "markit-video"
 version = "0.1.1"
 dependencies = [
+ "image",
  "markit-core",
  "serde",
  "serde_json",

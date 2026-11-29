@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 markit-core = { path = "../markit-core" }
+image = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

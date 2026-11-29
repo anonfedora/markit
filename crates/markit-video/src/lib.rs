@@ -16,6 +16,8 @@ pub enum VideoError {
     NonZeroExit(String, String),
     #[error("could not parse ffprobe output: {0}")]
     Probe(String),
+    #[error("could not read watermark image dimensions: {0}")]
+    WatermarkDimensions(#[from] image::ImageError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -84,7 +86,9 @@ impl Ffmpeg {
     ) -> Result<(), VideoError> {
         let info = self.probe(input)?;
 
-        let filter = build_filter(placement);
+        let (wm_width, wm_height) = image::image_dimensions(watermark_png)?;
+        let watermark_aspect = wm_height as f32 / wm_width.max(1) as f32;
+        let filter = build_filter(placement, watermark_aspect);
         let video_bitrate = info.bitrate.unwrap_or(6_000_000);
 
         let mut args: Vec<String> = vec![
@@ -181,15 +185,37 @@ impl Ffmpeg {
 /// Builds the `-filter_complex` graph: scales the watermark (input 1)
 /// relative to the main video's width via `scale2ref`, applies the
 /// opacity multiplier, then overlays it centered on `(x_pct, y_pct)`.
-fn build_filter(placement: &Placement) -> String {
+///
+/// `watermark_aspect` (the watermark's own height/width ratio) is passed
+/// in and used to compute an explicit pixel height, rather than letting
+/// scale2ref's `h=-1` shorthand infer it: `-1`/`-2` preserve aspect ratio
+/// via a sample-aspect-ratio (SAR) tag on the scaled stream, computed from
+/// the *reference* stream's aspect ratio, not the watermark's own — and
+/// `overlay` composites raw pixel grids without ever looking at that tag.
+/// The result (confirmed with a real ffmpeg run, not just reasoned about)
+/// is a silently distorted watermark — a circular logo comes out as an
+/// ellipse — even though ffprobe reports a "correct" display aspect ratio
+/// on the intermediate stream.
+///
+/// Two unrelated mistakes compounded here: `main_w` in a scale2ref
+/// expression refers to the stream *being scaled* (the watermark, input
+/// 1) — not the reference stream (the video, input 2) despite the name —
+/// so sizing was never actually relative to the video's width at all; the
+/// correct variable for that is `ref_w`.
+fn build_filter(placement: &Placement, watermark_aspect: f32) -> String {
     let scale = placement.scale_pct.clamp(0.01, 1.0);
     let opacity = placement.opacity.clamp(0.0, 1.0);
     let x = placement.x_pct.clamp(0.0, 1.0);
     let y = placement.y_pct.clamp(0.0, 1.0);
+    let aspect = if watermark_aspect.is_finite() && watermark_aspect > 0.0 {
+        watermark_aspect
+    } else {
+        1.0
+    };
 
     format!(
         "[1:v]format=rgba,colorchannelmixer=aa={opacity}[wmo];\
-         [wmo][0:v]scale2ref=w=main_w*{scale}:h=-1[wm][base];\
+         [wmo][0:v]scale2ref=w=ref_w*{scale}:h=ref_w*{scale}*{aspect}[wm][base];\
          [base][wm]overlay=x=W*{x}-w/2:y=H*{y}-h/2:format=auto"
     )
 }
@@ -247,11 +273,31 @@ mod tests {
             scale_pct: 0.18,
             opacity: 0.8,
         };
-        let filter = build_filter(&placement);
+        let filter = build_filter(&placement, 1.0);
         assert!(filter.contains("aa=0.8"));
-        assert!(filter.contains("main_w*0.18"));
+        // `ref_w`, not `main_w` — see build_filter's doc comment: in a
+        // scale2ref expression, `main_w` refers to the stream being
+        // scaled (the watermark itself), not the reference video.
+        assert!(filter.contains("ref_w*0.18"));
+        assert!(!filter.contains("main_w"));
         assert!(filter.contains("x=W*0.5-w/2"));
         assert!(filter.contains("y=H*0.92-h/2"));
+    }
+
+    #[test]
+    fn filter_height_uses_watermark_aspect_not_h_minus_1() {
+        // A non-square watermark (e.g. a wide logo, aspect 0.5 = half as
+        // tall as it is wide) must get an explicit height expression
+        // scaled by its own aspect ratio — never ffmpeg's `h=-1`/`h=-2`
+        // shorthand, which (confirmed against a real ffmpeg run) silently
+        // distorts the watermark here: it infers height from the
+        // reference stream's aspect ratio, which `overlay` then composites
+        // as literal pixels, not from the watermark's own shape.
+        let filter = build_filter(&Placement::default(), 0.5);
+        assert!(filter.contains("h=ref_w*"));
+        assert!(filter.contains("*0.5"));
+        assert!(!filter.contains("h=-1"));
+        assert!(!filter.contains("h=-2"));
     }
 
     #[test]
