@@ -145,11 +145,20 @@ impl Ffmpeg {
 
         if let Some(stdout) = child.stdout.take() {
             let duration = info.duration_secs.max(0.001);
+            // `out_time_ms` is the muxer's output timestamp, not a strictly
+            // increasing "how much have we encoded" counter — when audio is
+            // stream-copied alongside newly-encoded video (the common case
+            // here), interleaved muxing can report it jumping backward
+            // briefly even though real progress never does. Clamping to the
+            // highest fraction seen so far keeps what's shown monotonic.
+            let mut highest = 0.0f32;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(ms) = line.strip_prefix("out_time_ms=") {
                     if let Ok(us) = ms.trim().parse::<i64>() {
                         let secs = us as f64 / 1_000_000.0;
-                        progress((secs / duration).clamp(0.0, 1.0) as f32);
+                        let fraction = (secs / duration).clamp(0.0, 1.0) as f32;
+                        highest = highest.max(fraction);
+                        progress(highest);
                     }
                 } else if line.trim() == "progress=end" {
                     progress(1.0);
