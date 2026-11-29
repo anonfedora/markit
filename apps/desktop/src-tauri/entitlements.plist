@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- The app and its bundled ffmpeg/ffprobe sidecars link against
+         third-party dylibs (libheif, libde265, x265, libaom, and
+         ffmpeg's own libav* libraries) that are ad-hoc signed rather
+         than signed by the same Team ID as the executables that load
+         them — there's no paid Apple Developer certificate yet. With
+         hardened runtime enabled (Tauri's default), dyld's library
+         validation refuses to load any dylib that doesn't share the
+         loading process's Team ID, which breaks this unconditionally
+         regardless of how correctly the dylibs themselves are signed.
+         This entitlement is the standard, Apple-documented way apps
+         that bundle their own native dependencies handle this. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>

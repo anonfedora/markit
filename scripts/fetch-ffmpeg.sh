@@ -86,11 +86,27 @@ case "$TRIPLE" in
     # .app. Registering both search paths via -add_rpath lets the same
     # bundled binary resolve correctly in either layout.
     LIB_DIR="$BIN_DIR/lib"
-    args=(-od -b -d "$LIB_DIR" -p '@rpath/')
+    # dylibbundler gets its own fresh, private scratch directory (via -od,
+    # safe here since nothing else uses this one) rather than writing
+    # straight into the shared LIB_DIR: bundle-macos-app-dylibs.sh (run
+    # later, for markit-desktop/libheif) shares that directory, and
+    # dylibbundler reliably gets stuck in an infinite retry loop when its
+    # destination already contains dylibs from a PRIOR run that it already
+    # rewrote to reference each other via @rpath — it can't resolve those
+    # back to a real source file and just spins (confirmed empirically,
+    # not merely suspected: it has to be a clean directory every time).
+    # The results are merged into LIB_DIR with a plain `cp` afterward,
+    # which has no such issue.
+    SCRATCH_LIB_DIR="$BIN_DIR/.lib-ffmpeg-scratch"
+    rm -rf "$SCRATCH_LIB_DIR"
+    args=(-od -b -d "$SCRATCH_LIB_DIR" -p '@rpath/')
     for dest in "${DEST_PATHS[@]}"; do
       args+=(-x "$dest")
     done
     dylibbundler "${args[@]}" >/dev/null
+    mkdir -p "$LIB_DIR"
+    cp -f "$SCRATCH_LIB_DIR"/*.dylib "$LIB_DIR/"
+    rm -rf "$SCRATCH_LIB_DIR"
     for dest in "${DEST_PATHS[@]}"; do
       install_name_tool \
         -add_rpath '@executable_path/lib' \
