@@ -4,6 +4,12 @@ Batch-watermark images and videos — a Tauri 2 + Rust desktop app (with a
 companion CLI), built to process hundreds of files quickly while
 preserving their original dimensions, format, and quality.
 
+## Screenshots
+
+| Preview & placement | Batch running | Batch complete |
+| --- | --- | --- |
+| ![Preview pane with a logo watermark dragged onto a photo](docs/screenshots/preview.png) | ![A batch of 86 HEIC files processing, with per-file status](docs/screenshots/batch-running.png) | ![Batch complete summary: 86 succeeded, 0 failed](docs/screenshots/batch-complete.png) |
+
 ## Features
 
 **Batch processing**
