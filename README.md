@@ -6,9 +6,14 @@ preserving their original dimensions, format, and quality.
 
 ## Screenshots
 
-| Preview & placement | Batch running | Batch complete |
-| --- | --- | --- |
-| ![Preview pane with a logo watermark dragged onto a photo](docs/screenshots/preview.png) | ![A batch of 86 HEIC files processing, with per-file status](docs/screenshots/batch-running.png) | ![Batch complete summary: 86 succeeded, 0 failed](docs/screenshots/batch-complete.png) |
+**Preview & placement** — dragging a logo watermark onto a photo
+![Preview pane with a logo watermark dragged onto a photo](docs/screenshots/preview.png)
+
+**Batch running** — a batch of 86 HEIC files processing, with per-file status
+![A batch of 86 HEIC files processing, with per-file status](docs/screenshots/batch-running.png)
+
+**Batch complete** — 86 succeeded, 0 failed
+![Batch complete summary: 86 succeeded, 0 failed](docs/screenshots/batch-complete.png)
 
 ## Features
 
