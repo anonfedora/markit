@@ -2,6 +2,9 @@
   "bundle": {
     "resources": {
       "binaries/lib/*": "lib/"
+    },
+    "macOS": {
+      "signingIdentity": "-"
     }
   }
 }
