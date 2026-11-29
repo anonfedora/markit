@@ -43,7 +43,9 @@ pub enum MediaKind {
     Video,
 }
 
-const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif"];
+const IMAGE_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif", "heic", "heif",
+];
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "mkv", "avi", "webm", "m4v"];
 
 pub fn classify(path: &Path) -> Option<MediaKind> {
@@ -184,7 +186,7 @@ pub fn run_batch(
                     &output_path,
                     jpeg_quality,
                 ) {
-                    Ok(_) => {
+                    Ok((output_path, _format)) => {
                         succeeded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         on_event(JobEvent::Done {
                             path: path.clone(),

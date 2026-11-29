@@ -1,9 +1,9 @@
-//! Animated GIF/WebP handling. The GIF fixture is built in-process (via
-//! `image`'s own GifEncoder — no external tool needed, portable to any
-//! machine running `cargo test`). The WebP fixture is a tiny (152-byte)
-//! real animated WebP committed under `tests/fixtures/`, produced once
-//! with `img2webp` — generating one at test time would need that same
-//! external tool, which isn't installed in CI.
+//! Animated GIF/WebP handling, and HEIC decoding. The GIF fixture is
+//! built in-process (via `image`'s own GifEncoder — no external tool
+//! needed, portable to any machine running `cargo test`). The WebP and
+//! HEIC fixtures are tiny real files committed under `tests/fixtures/`
+//! (produced once with `img2webp` and macOS `sips` respectively) since
+//! `image` can't encode either format itself to build one on the fly.
 
 use image::codecs::gif::{GifDecoder, GifEncoder};
 use image::{AnimationDecoder, Delay, Frame, Rgba, RgbaImage};
@@ -92,6 +92,28 @@ fn static_webp_still_watermarks_normally() {
         watermark_bytes(source.get_ref(), &watermark, &Placement::default(), 95).unwrap();
 
     assert_eq!(format, image::ImageFormat::WebP);
+    let decoded = image::load_from_memory(&out_bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (50, 40));
+}
+
+#[test]
+fn heic_decodes_watermarks_and_comes_out_as_jpeg() {
+    // `image` has no HEIC decoder at all, so this exercises the separate
+    // `libheif`-backed path. The fixture (50x40, built with macOS `sips`
+    // from the project's own logo asset) is a real HEIC file, not a
+    // synthetic one — `image` can't produce HEIC bytes to test against
+    // since it can't encode the format either.
+    let source = include_bytes!("fixtures/sample.heic");
+    let watermark = RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255]));
+
+    let (out_bytes, format) =
+        watermark_bytes(source, &watermark, &Placement::default(), 95).unwrap();
+
+    assert_eq!(
+        format,
+        image::ImageFormat::Jpeg,
+        "HEIC has no viable re-encode path, so output is always JPEG"
+    );
     let decoded = image::load_from_memory(&out_bytes).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (50, 40));
 }

@@ -27,7 +27,8 @@ fn rgba_to_data_url(img: &image::RgbaImage) -> Result<String, String> {
 /// granting a broad `assetProtocol.scope` just to preview user-picked
 /// files that can be located anywhere on disk.
 pub fn image_preview_data_url(path: &Path) -> Result<String, String> {
-    let img = image::open(path).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let img = markit_core::load_image_bytes(&bytes).map_err(|e| e.to_string())?;
     let img = if img.width() > PREVIEW_MAX_DIMENSION || img.height() > PREVIEW_MAX_DIMENSION {
         img.resize(
             PREVIEW_MAX_DIMENSION,
@@ -41,8 +42,8 @@ pub fn image_preview_data_url(path: &Path) -> Result<String, String> {
 }
 
 const IMAGE_VIDEO_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif", "mp4", "mov", "mkv", "avi", "webm",
-    "m4v",
+    "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif", "heic", "heif", "mp4", "mov", "mkv",
+    "avi", "webm", "m4v",
 ];
 
 fn is_supported_media(path: &Path) -> bool {

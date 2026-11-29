@@ -71,11 +71,12 @@ jobs:
             build-essential \
             libssl-dev \
             pkg-config \
-            ffmpeg
+            ffmpeg \
+            libheif-dev
 
-      - name: Install ffmpeg (macOS)
+      - name: Install ffmpeg + libheif (macOS)
         if: matrix.os == 'macos-latest'
-        run: brew install ffmpeg dylibbundler
+        run: brew install ffmpeg dylibbundler libheif
 
       - name: Install ffmpeg (Windows)
         if: matrix.os == 'windows-latest'
@@ -83,6 +84,16 @@ jobs:
         run: |
           choco install ffmpeg -y
           echo "C:/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg/bin" >> "$GITHUB_PATH"
+
+      - name: Install libheif (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          # Static triplet so libheif links straight into markit-desktop.exe
+          # instead of needing a DLL bundled alongside it at runtime.
+          vcpkg install libheif:x64-windows-static-md
+          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
+          echo "VCPKGRS_TRIPLET=x64-windows-static-md" >> "$GITHUB_ENV"
 
       - name: Stage ffmpeg sidecar for the app build
         shell: bash

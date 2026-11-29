@@ -33,6 +33,7 @@ describe("isImage", () => {
     expect(isImage("photo.PNG")).toBe(true);
     expect(isImage("photo.jpeg")).toBe(true);
     expect(isImage("animation.gif")).toBe(true);
+    expect(isImage("photo.heic")).toBe(true);
   });
 
   it("rejects video extensions and files with no extension", () => {

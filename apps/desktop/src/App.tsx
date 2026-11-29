@@ -86,7 +86,9 @@ type FileStatus =
   | { status: "skipped"; detail: string }
   | { status: "cancelled" };
 
-const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif"]);
+const IMAGE_EXT = new Set([
+  "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif", "heic", "heif",
+]);
 
 export function fileName(path: string) {
   return path.split(/[\\/]/).pop() ?? path;

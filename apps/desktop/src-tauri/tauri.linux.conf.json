@@ -1,0 +1,12 @@
+{
+  "bundle": {
+    "linux": {
+      "deb": {
+        "depends": ["libheif1"]
+      },
+      "rpm": {
+        "depends": ["libheif"]
+      }
+    }
+  }
+}

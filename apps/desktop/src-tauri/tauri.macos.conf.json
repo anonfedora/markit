@@ -1,4 +1,7 @@
 {
+  "build": {
+    "beforeBundleCommand": "../../scripts/bundle-macos-app-dylibs.sh"
+  },
   "bundle": {
     "resources": {
       "binaries/lib/*": "lib/"

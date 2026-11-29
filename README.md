@@ -7,8 +7,10 @@ preserving their original dimensions, format, and quality.
 ## Features
 
 **Batch processing**
-- Images (PNG, JPEG, BMP, TIFF, WebP, GIF) and videos (MP4, MOV, MKV, AVI,
-  WebM, M4V) in a single run
+- Images (PNG, JPEG, BMP, TIFF, WebP, GIF, HEIC/HEIF) and videos (MP4, MOV,
+  MKV, AVI, WebM, M4V) in a single run. HEIC (the format iPhones save
+  photos in) always comes out as JPEG — there's no viable HEIC re-encode
+  path, so the original format isn't preserved for that one case
 - Animated GIFs are watermarked frame-by-frame and re-encoded as a new
   animated GIF with the original delays preserved — not just the first
   frame. Animated WebP is skipped with a clear reason rather than silently
@@ -98,8 +100,11 @@ docs/
 
 ## Development
 
-Prerequisites: Rust (stable), Node 22+, and `ffmpeg`/`ffprobe` available
-locally (e.g. `brew install ffmpeg` on macOS) to stage the sidecar.
+Prerequisites: Rust (stable), Node 22+, `ffmpeg`/`ffprobe` available locally
+(e.g. `brew install ffmpeg` on macOS) to stage the sidecar, and `libheif`
+(e.g. `brew install libheif` on macOS, `apt install libheif-dev` on Linux)
+for HEIC/HEIF decoding — markit-core links against it directly, so it's
+needed to compile, not just to run.
 
 ```sh
 ./scripts/fetch-ffmpeg.sh        # stages ffmpeg/ffprobe for the app build

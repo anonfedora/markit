@@ -53,11 +53,12 @@ jobs:
             build-essential \
             libssl-dev \
             pkg-config \
-            ffmpeg
+            ffmpeg \
+            libheif-dev
 
-      - name: Install ffmpeg (macOS)
+      - name: Install ffmpeg + libheif (macOS)
         if: matrix.os == 'macos-latest'
-        run: brew install ffmpeg dylibbundler
+        run: brew install ffmpeg dylibbundler libheif
 
       - name: Install ffmpeg (Windows)
         if: matrix.os == 'windows-latest'
@@ -71,6 +72,18 @@ jobs:
           # ahead of choco's shim dir, so every invocation this job makes
           # uses the one that actually works.
           echo "C:/ProgramData/chocolatey/lib/ffmpeg/tools/ffmpeg/bin" >> "$GITHUB_PATH"
+
+      - name: Install libheif (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          # Static triplet (not the default `x64-windows`, which is dynamic)
+          # so libheif links straight into markit-desktop.exe — no DLL to
+          # discover/bundle at runtime, matching Rust's own default dynamic
+          # CRT linkage (the "-md" suffix).
+          vcpkg install libheif:x64-windows-static-md
+          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> "$GITHUB_ENV"
+          echo "VCPKGRS_TRIPLET=x64-windows-static-md" >> "$GITHUB_ENV"
 
       - name: Stage ffmpeg sidecar for the app build
         shell: bash

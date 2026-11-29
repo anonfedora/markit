@@ -3,7 +3,7 @@
 //! across a batch of images with different dimensions.
 
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use image::{
     imageops::{resize, FilterType},
@@ -29,6 +29,10 @@ pub enum MarkitError {
     /// into a still image, or treating it as an unexpected failure).
     #[error("animated WebP watermarking isn't supported (only static WebP images are)")]
     AnimatedWebpUnsupported,
+    #[error("HEIC/HEIF decoding failed: {0}")]
+    Heic(#[from] libheif_rs::HeifError),
+    #[error("HEIC/HEIF image has no decodable pixel data")]
+    HeicNoPixelData,
 }
 
 /// Watermark placement, expressed as fractions of the target image's
@@ -142,6 +146,24 @@ pub fn watermark_bytes(
     placement: &Placement,
     jpeg_quality: u8,
 ) -> Result<(Vec<u8>, ImageFormat), MarkitError> {
+    // HEIC/HEIF (the format iPhones save photos in) isn't a format the
+    // `image` crate can decode at all — `guess_format` wouldn't recognize
+    // it, so it's sniffed and handled separately, via `libheif`, before
+    // falling through to the normal dispatch below. There's no encoder
+    // story for HEIC worth having (it needs an HEVC encoder, which is
+    // heavy and poorly supported across platforms), so the watermarked
+    // result is always written out as JPEG instead of round-tripping the
+    // original format.
+    if is_heic(source) {
+        let mut base = decode_heic(source)?;
+        composite(&mut base, watermark, placement);
+        let rgb = DynamicImage::ImageRgba8(base).to_rgb8();
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality);
+        encoder.encode_image(&rgb)?;
+        return Ok((out.into_inner(), ImageFormat::Jpeg));
+    }
+
     let format = image::guess_format(source)?;
 
     // GIF frames are watermarked individually and re-encoded as a new
@@ -186,6 +208,53 @@ pub fn watermark_bytes(
     Ok((out.into_inner(), format))
 }
 
+/// Sniffs for an ISOBMFF `ftyp` box whose brand marks this as HEIC/HEIF
+/// (the format iPhones save photos in). The `image` crate has no concept
+/// of this format at all, so it's never reached by `guess_format`.
+fn is_heic(source: &[u8]) -> bool {
+    if source.len() < 12 || &source[4..8] != b"ftyp" {
+        return false;
+    }
+    matches!(
+        &source[8..12],
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"msf1"
+    )
+}
+
+fn decode_heic(source: &[u8]) -> Result<RgbaImage, MarkitError> {
+    use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
+
+    let ctx = HeifContext::read_from_bytes(source)?;
+    let handle = ctx.primary_image_handle()?;
+    let width = handle.width();
+    let height = handle.height();
+
+    let lib_heif = LibHeif::new();
+    let image = lib_heif.decode(&handle, ColorSpace::Rgb(RgbChroma::Rgba), None)?;
+    let planes = image.planes();
+    let plane = planes.interleaved.ok_or(MarkitError::HeicNoPixelData)?;
+
+    let mut buf = Vec::with_capacity(width as usize * height as usize * 4);
+    for row in 0..height as usize {
+        let start = row * plane.stride;
+        buf.extend_from_slice(&plane.data[start..start + width as usize * 4]);
+    }
+
+    RgbaImage::from_raw(width, height, buf).ok_or(MarkitError::HeicNoPixelData)
+}
+
+/// Decodes any image this crate can watermark — including HEIC/HEIF,
+/// which `image::load_from_memory` doesn't know about — into a
+/// [`DynamicImage`]. Shared by watermarking and by callers (e.g. the
+/// desktop app's file preview) that just need the decoded pixels.
+pub fn load_image_bytes(source: &[u8]) -> Result<DynamicImage, MarkitError> {
+    if is_heic(source) {
+        Ok(DynamicImage::ImageRgba8(decode_heic(source)?))
+    } else {
+        Ok(image::load_from_memory(source)?)
+    }
+}
+
 fn is_animated_webp(source: &[u8]) -> Result<bool, MarkitError> {
     use image::codecs::webp::WebPDecoder;
     Ok(WebPDecoder::new(Cursor::new(source))?.has_animation())
@@ -222,21 +291,31 @@ fn watermark_animated_gif(
     Ok((out.into_inner(), ImageFormat::Gif))
 }
 
-/// Watermarks a file on disk, writing the result to `output_path`.
+/// Watermarks a file on disk, writing the result next to `output_path`.
 /// `output_path` should already carry the correct extension for the
 /// detected format (see [`watermark_bytes`]'s returned [`ImageFormat`]
-/// if you need to pick one dynamically).
+/// if you need to pick one dynamically) — the one exception is a HEIC/HEIF
+/// input, which always comes out as JPEG (there's no HEIC encoder story
+/// worth having), so `output_path`'s extension is corrected to `.jpg`
+/// regardless of what was passed in. The actual path written to is
+/// returned alongside the format, since it may differ from `output_path`
+/// for that reason.
 pub fn watermark_file(
     input_path: &Path,
     watermark: &RgbaImage,
     placement: &Placement,
     output_path: &Path,
     jpeg_quality: u8,
-) -> Result<ImageFormat, MarkitError> {
+) -> Result<(PathBuf, ImageFormat), MarkitError> {
     let source = std::fs::read(input_path)?;
     let (bytes, format) = watermark_bytes(&source, watermark, placement, jpeg_quality)?;
-    std::fs::write(output_path, bytes)?;
-    Ok(format)
+    let output_path = if is_heic(&source) {
+        output_path.with_extension("jpg")
+    } else {
+        output_path.to_path_buf()
+    };
+    std::fs::write(&output_path, bytes)?;
+    Ok((output_path, format))
 }
 
 #[cfg(test)]
