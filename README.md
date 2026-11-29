@@ -61,6 +61,25 @@ preserving their original dimensions, format, and quality.
   ffmpeg installed themselves (see [Development](#development) for how
   this is staged locally)
 
+## Installing a release build
+
+Download the installer for your OS from the
+[Releases page](https://github.com/anonfedora/markit/releases).
+
+**macOS**: after moving `markit.app` to `/Applications`, the first launch
+will show *"markit is damaged and can't be opened"*. This is expected — the
+app is ad-hoc signed but not yet notarized with a paid Apple Developer
+certificate, and current macOS surfaces that as a "damaged" error rather
+than the older "unidentified developer" prompt. Clear the quarantine flag
+once in Terminal and it opens normally from then on:
+
+```sh
+xattr -cr /Applications/markit.app
+```
+
+**Windows**: SmartScreen may warn that the app is unrecognized (same
+cause — no code-signing certificate yet). Click "More info" → "Run anyway".
+
 ## Repository layout
 
 ```
