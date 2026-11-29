@@ -41,6 +41,40 @@ pub fn image_preview_data_url(path: &Path) -> Result<String, String> {
     rgba_to_data_url(&img.to_rgba8())
 }
 
+/// Grabs the first frame of a video and returns it as a `data:` URL, the
+/// same way [`image_preview_data_url`] does for images — so the preview
+/// pane has something real to show placement against instead of an empty
+/// box when the selected file is a video.
+pub fn video_preview_data_url(path: &Path) -> Result<String, String> {
+    let output = std::process::Command::new(sidecar_or_path("ffmpeg"))
+        .args(["-y", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-loglevel", "error", "pipe:1",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+
+    if !output.status.success() || output.stdout.is_empty() {
+        return Err(format!(
+            "ffmpeg couldn't extract a preview frame: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let img = image::load_from_memory(&output.stdout).map_err(|e| e.to_string())?;
+    let img = if img.width() > PREVIEW_MAX_DIMENSION || img.height() > PREVIEW_MAX_DIMENSION {
+        img.resize(
+            PREVIEW_MAX_DIMENSION,
+            PREVIEW_MAX_DIMENSION,
+            image::imageops::FilterType::Lanczos3,
+        )
+    } else {
+        img
+    };
+    rgba_to_data_url(&img.to_rgba8())
+}
+
 const IMAGE_VIDEO_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif", "heic", "heif", "mp4", "mov", "mkv",
     "avi", "webm", "m4v",
@@ -183,6 +217,13 @@ async fn read_image_preview(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn read_video_preview(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || video_preview_data_url(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn render_text_preview(watermark: TextWatermark) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         rgba_to_data_url(&markit_core::render_text_watermark(&watermark))
@@ -267,6 +308,9 @@ async fn run_batch(
             jpeg_quality,
             cancel,
             move |event: JobEvent| {
+                if let JobEvent::Failed { path, error } = &event {
+                    eprintln!("[markit] watermark failed for {path:?}: {error}");
+                }
                 let _ = app.emit("batch-event", &event);
             },
         )
@@ -289,6 +333,7 @@ pub fn run() {
             pick_inputs,
             pick_output_dir,
             read_image_preview,
+            read_video_preview,
             render_text_preview,
             font_capabilities,
             reveal_output_folder,
@@ -383,5 +428,48 @@ mod tests {
     #[test]
     fn preview_rejects_missing_file() {
         assert!(image_preview_data_url(Path::new("/no/such/file.png")).is_err());
+    }
+
+    #[test]
+    fn video_preview_extracts_a_real_frame() {
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("skipping: no ffmpeg on PATH to generate a test fixture");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=320x240:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&clip)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let data_url = video_preview_data_url(&clip).unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+        let b64 = data_url.strip_prefix("data:image/png;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (320, 240));
+    }
+
+    #[test]
+    fn video_preview_rejects_missing_file() {
+        assert!(video_preview_data_url(Path::new("/no/such/file.mp4")).is_err());
     }
 }

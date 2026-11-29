@@ -104,31 +104,40 @@ export function clamp(n: number, min: number, max: number) {
 }
 
 // Fetches a downscaled data: URL for a file path via the Rust-side
-// `read_image_preview` command, instead of Tauri's asset protocol — so
-// the webview never needs filesystem access of its own to preview a
-// user-picked file that could be located anywhere on disk.
-function useImagePreview(path: string | null) {
-  const [url, setUrl] = useState<string | null>(null);
+// `read_image_preview`/`read_video_preview` commands, instead of Tauri's
+// asset protocol — so the webview never needs filesystem access of its
+// own to preview a user-picked file that could be located anywhere on
+// disk. `read_video_preview` grabs the video's first frame via ffmpeg.
+function useMediaPreview(path: string | null) {
+  const [state, setState] = useState<{ url: string | null; error: string | null }>({
+    url: null,
+    error: null,
+  });
 
   useEffect(() => {
     if (!path) {
-      setUrl(null);
+      setState({ url: null, error: null });
       return;
     }
     let cancelled = false;
-    invoke<string>("read_image_preview", { path })
+    const command = isImage(path) ? "read_image_preview" : "read_video_preview";
+    invoke<string>(command, { path })
       .then((dataUrl) => {
-        if (!cancelled) setUrl(dataUrl);
+        if (!cancelled) setState({ url: dataUrl, error: null });
       })
-      .catch(() => {
-        if (!cancelled) setUrl(null);
+      .catch((e) => {
+        if (!cancelled) setState({ url: null, error: String(e) });
       });
     return () => {
       cancelled = true;
     };
   }, [path]);
 
-  return url;
+  return state;
+}
+
+function useImagePreview(path: string | null) {
+  return useMediaPreview(path).url;
 }
 
 // Debounced data: URL preview for a text watermark, re-rendered via the
@@ -309,8 +318,8 @@ export default function App() {
     if (italic && !currentFontCapability.italic) setItalic(false);
   }, [family, currentFontCapability, bold, italic]);
 
-  const previewSample = inputs.find(isImage) ?? null;
-  const samplePreviewUrl = useImagePreview(previewSample);
+  const previewSample = inputs[0] ?? null;
+  const { url: samplePreviewUrl, error: samplePreviewError } = useMediaPreview(previewSample);
   const imageWatermarkPreviewUrl = useImagePreview(watermark);
   const textColor = useMemo(() => hexToRgb(textColorHex), [textColorHex]);
   const textWatermarkPreviewUrl = useTextPreview(text, family, bold, italic, textColor);
@@ -439,9 +448,9 @@ export default function App() {
               <div className="absolute inset-0 flex items-center justify-center text-neutral-600 text-sm px-8 text-center">
                 {inputs.length === 0
                   ? "Choose files to see a preview"
-                  : previewSample
-                    ? "Loading preview…"
-                    : "First selected file is a video — preview shows placement only"}
+                  : samplePreviewError
+                    ? `Couldn't load a preview — placement still applies: ${samplePreviewError}`
+                    : "Loading preview…"}
               </div>
             )}
             {overlayPreviewUrl && (
@@ -644,12 +653,27 @@ export default function App() {
           )}
 
           <div className="flex-1 overflow-y-auto rounded-md border border-neutral-800 divide-y divide-neutral-800">
-            {inputs.map((path) => (
-              <div key={path} className="px-3 py-2 text-xs flex items-center justify-between gap-2">
-                <span className="truncate">{fileName(path)}</span>
-                <StatusBadge status={statuses[path]} />
-              </div>
-            ))}
+            {inputs.map((path) => {
+              const status = statuses[path];
+              const detail =
+                status?.status === "failed" || status?.status === "skipped" ? status.detail : undefined;
+              return (
+                <div key={path} className="px-3 py-2 text-xs flex flex-col gap-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate">{fileName(path)}</span>
+                    <StatusBadge status={status} />
+                  </div>
+                  {detail && (
+                    <span
+                      title={detail}
+                      className={`truncate ${status?.status === "failed" ? "text-red-400/80" : "text-yellow-400/80"}`}
+                    >
+                      {detail}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </aside>
       </div>
