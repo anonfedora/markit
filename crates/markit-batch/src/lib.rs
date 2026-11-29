@@ -59,6 +59,30 @@ pub fn classify(path: &Path) -> Option<MediaKind> {
     }
 }
 
+/// True when watermarking `path` into `output_dir` would write back over
+/// the original file — e.g. the output folder is the same folder the
+/// input came from. For video this just means ffmpeg refuses to open the
+/// same file for both read and write; for images there's no such
+/// protection at all, since the whole file is read into memory before
+/// anything is written back out, so this is the only thing standing
+/// between picking the wrong output folder and silently destroying the
+/// original photo.
+///
+/// Compares canonicalized *directories* rather than the full output path,
+/// since the output file may not exist yet (canonicalize requires the
+/// final path component to exist).
+fn would_overwrite_source(path: &Path, output_dir: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let (Ok(canonical_parent), Ok(canonical_output_dir)) =
+        (parent.canonicalize(), output_dir.canonicalize())
+    else {
+        return false;
+    };
+    canonical_parent == canonical_output_dir
+}
+
 #[derive(Debug, Clone)]
 pub struct BatchConfig {
     pub watermark: WatermarkSource,
@@ -178,6 +202,16 @@ pub fn run_batch(
                     return;
                 }
                 on_event(JobEvent::Started { path: path.clone() });
+                if would_overwrite_source(path, &output_dir) {
+                    skipped_during_processing.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    on_event(JobEvent::Skipped {
+                        path: path.clone(),
+                        reason: "output folder is the same as this file's folder — \
+                                 refusing to risk overwriting the original"
+                            .into(),
+                    });
+                    return;
+                }
                 let output_path = output_dir.join(path.file_name().unwrap());
                 match markit_core::watermark_file(
                     path,
@@ -228,6 +262,7 @@ pub fn run_batch(
         let succeeded = succeeded.clone();
         let failed = failed.clone();
         let cancelled = cancelled.clone();
+        let skipped_during_processing = skipped_during_processing.clone();
         let cancel = cancel.clone();
         let placement = config.placement;
         let output_dir = config.output_dir.clone();
@@ -242,6 +277,16 @@ pub fn run_batch(
                     return;
                 }
                 on_event(JobEvent::Started { path: path.clone() });
+                if would_overwrite_source(path, &output_dir) {
+                    skipped_during_processing.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    on_event(JobEvent::Skipped {
+                        path: path.clone(),
+                        reason: "output folder is the same as this file's folder — \
+                                 refusing to risk overwriting the original"
+                            .into(),
+                    });
+                    return;
+                }
                 let output_path = output_dir.join(path.file_name().unwrap());
                 let on_event_progress = on_event.clone();
                 let path_for_progress = path.clone();
@@ -345,5 +390,62 @@ mod tests {
             !dir.path().join("out").join("photo0.png").exists(),
             "cancelled file should never have been written"
         );
+    }
+
+    #[test]
+    fn refuses_to_run_when_output_dir_is_the_input_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let logo = dir.path().join("logo.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 200]))
+            .save(&logo)
+            .unwrap();
+
+        let photos_dir = dir.path().join("photos");
+        std::fs::create_dir_all(&photos_dir).unwrap();
+        let original_pixels = image::Rgba([10, 20, 30, 255]);
+        let photo = photos_dir.join("photo.png");
+        image::RgbaImage::from_pixel(32, 32, original_pixels).save(&photo).unwrap();
+        let original_bytes = std::fs::read(&photo).unwrap();
+
+        let config = BatchConfig {
+            watermark: WatermarkSource::Image(logo),
+            // Same folder the input came from, not a separate output dir.
+            output_dir: photos_dir.clone(),
+            ..BatchConfig::default()
+        };
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_sink = events.clone();
+        let summary = run_batch(&[photo.clone()], &config, CancelHandle::new(), move |e| {
+            events_sink.lock().unwrap().push(e);
+        })
+        .unwrap();
+
+        assert_eq!(summary.total, 1);
+        assert_eq!(summary.succeeded, 0);
+        assert_eq!(summary.skipped, 1, "should be skipped, not processed");
+
+        let events = events.lock().unwrap();
+        assert!(matches!(&events[..], [JobEvent::Started { .. }, JobEvent::Skipped { .. }]));
+
+        assert_eq!(
+            std::fs::read(&photo).unwrap(),
+            original_bytes,
+            "original file must be byte-for-byte untouched"
+        );
+    }
+
+    #[test]
+    fn would_overwrite_source_true_only_for_same_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let in_dir = dir.path().join("in");
+        let out_dir = dir.path().join("out");
+        std::fs::create_dir_all(&in_dir).unwrap();
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let photo = in_dir.join("photo.png");
+        std::fs::write(&photo, b"fake").unwrap();
+
+        assert!(would_overwrite_source(&photo, &in_dir));
+        assert!(!would_overwrite_source(&photo, &out_dir));
     }
 }
