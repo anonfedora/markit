@@ -1,8 +1,10 @@
 # markit
 
 Batch-watermark images and videos — a Tauri 2 + Rust desktop app (with a
-companion CLI), built to process hundreds of files quickly while
-preserving their original dimensions, format, and quality.
+companion CLI) for macOS, Windows, and Linux, plus a native Android app
+for batch-watermarking photos on your phone — built to process hundreds
+of files quickly while preserving their original dimensions, format, and
+quality.
 
 ## Screenshots
 
@@ -74,6 +76,20 @@ preserving their original dimensions, format, and quality.
   ffmpeg installed themselves (see [Development](#development) for how
   this is staged locally)
 
+**Android** (images only — video is desktop-only for now)
+- A native mobile wizard: pick photos, set up an image or styled-text
+  watermark, place and size it on a live preview, run the batch, then
+  save to Photos or share — same placement/sizing model as desktop
+- Up to 100 photos per batch — Android's own system Photo Picker enforces
+  this cap; it isn't something the app can raise
+- Runs as a foreground service with a progress notification, so a batch
+  keeps going if you switch apps or lock the screen, with a completion
+  notification you can tap to come back and save the results
+- HEIC decodes natively via the platform (no `libheif` needed on Android)
+  and always comes out as JPEG, same as desktop
+- Selecting a video is rejected with a clear message rather than
+  attempted or crashing
+
 ## Installing a release build
 
 Download the installer for your OS from the
@@ -93,6 +109,11 @@ xattr -cr /Applications/markit.app
 **Windows**: SmartScreen may warn that the app is unrecognized (same
 cause — no code-signing certificate yet). Click "More info" → "Run anyway".
 
+**Android**: download the `.apk` from the Releases page and open it on
+your device — Android will prompt you to allow installs from this source
+the first time. Requires Android 9 (API 28) or newer. Images only; a
+batch is capped at 100 photos (see [Features](#features)).
+
 ## Repository layout
 
 ```
@@ -102,7 +123,12 @@ crates/
   markit-batch   dispatches a batch across concurrent worker pools
   markit-cli     `markit` binary — batch watermarking from the command line
 apps/
-  desktop        the Tauri 2 + React/TypeScript app
+  desktop        the Tauri 2 + React/TypeScript app (desktop + Android)
+    src/android/                              the Android-only wizard UI
+    src-tauri/plugins/tauri-plugin-markit-mobile
+      Android-only native plugin (Kotlin + Rust): photo-picker staging,
+      HEIC decode, EXIF-correct previews, a foreground batch-processing
+      service with notifications, and MediaStore export/share
 scripts/
   fetch-ffmpeg.sh  stages the ffmpeg sidecar for local dev/CI
 docs/
@@ -139,8 +165,28 @@ cargo run -p markit-cli -- --input <dir> --watermark <logo.png> --output <dir>
 cargo run -p markit-cli -- --input <dir> --text "© 2024" --font serif --output <dir>
 ```
 
-CI (`.github/workflows/ci.yml`) builds and tests the full workspace on
-Linux, Windows, and macOS on every push/PR.
+Android development (requires Android Studio's SDK/NDK and
+`cargo install cargo-ndk`):
+
+```sh
+cd apps/desktop
+npm run tauri android dev      # launch on an emulator/device
+npm run tauri android build    # produce a signed release APK
+```
+
+A release APK needs a real signing key: generate one with `keytool` and
+drop its path/passwords into a gitignored `keystore.properties` next to
+`src-tauri/gen/android/build.gradle.kts` (that file documents the exact
+properties it reads). Without it, release builds silently fall back to
+the debug key, which is fine for local testing but not for a public
+release.
+
+CI (`.github/workflows/ci.yml`) builds and tests the full Rust workspace
+on Linux, Windows, and macOS on every push/PR — it doesn't build or test
+the Android app. `.github/workflows/release.yml` builds and attaches
+desktop installers to a GitHub Release on a `v*.*.*` tag push; it doesn't
+build the Android APK either — that's currently built and uploaded to
+the release by hand (see [Installing a release build](#installing-a-release-build)).
 
 ## License notes
 
