@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Only needed on Android 9 (API 28): writing into the public
+         Pictures directory via the legacy MediaStore.DATA column requires
+         this permission there. Android 10+ (API 29+) uses scoped storage
+         (MediaStore.RELATIVE_PATH) instead, which needs no permission. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
+    <!-- MarkitBatchService: keeps the process alive with a progress
+         notification while a batch runs, surviving the app being
+         backgrounded or its task swiped from Recents. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <service
+            android:name=".MarkitBatchService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>
+</manifest>

@@ -6,7 +6,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 export type Placement = { x: number; y: number; scale: number; opacity: number };
 
 export type FontFamily = "Sans" | "Serif" | "Mono" | "Display" | "LibreFranklin" | "Raleway";
-const FONT_OPTIONS: { value: FontFamily; label: string }[] = [
+export const FONT_OPTIONS: { value: FontFamily; label: string }[] = [
   { value: "Sans", label: "Sans (Roboto)" },
   { value: "Serif", label: "Serif (Merriweather)" },
   { value: "Mono", label: "Mono (Roboto Mono)" },
@@ -15,15 +15,15 @@ const FONT_OPTIONS: { value: FontFamily; label: string }[] = [
   { value: "Raleway", label: "Sans (Raleway)" },
 ];
 
-type TextWatermark = {
+export type TextWatermark = {
   text: string;
   family: FontFamily;
   bold: boolean;
   italic: boolean;
   color: [number, number, number];
 };
-type WatermarkSource = { Image: string } | { Text: TextWatermark };
-type FontCapability = { family: FontFamily; bold: boolean; italic: boolean };
+export type WatermarkSource = { Image: string } | { Text: TextWatermark };
+export type FontCapability = { family: FontFamily; bold: boolean; italic: boolean };
 
 export function hexToRgb(hex: string): [number, number, number] {
   const h = hex.replace("#", "");
@@ -62,7 +62,7 @@ export function loadSettings(): Partial<PersistedSettings> {
 // lazy initial values below.
 const initialSettings = loadSettings();
 
-type JobEvent =
+export type JobEvent =
   | { type: "Started"; path: string }
   | { type: "Progress"; path: string; fraction: number }
   | { type: "Done"; path: string; output_path: string }
@@ -70,7 +70,7 @@ type JobEvent =
   | { type: "Skipped"; path: string; reason: string }
   | { type: "Cancelled"; path: string };
 
-type BatchSummary = {
+export type BatchSummary = {
   total: number;
   succeeded: number;
   failed: number;
@@ -78,7 +78,7 @@ type BatchSummary = {
   cancelled: number;
 };
 
-type FileStatus =
+export type FileStatus =
   | { status: "queued" }
   | { status: "processing"; fraction?: number }
   | { status: "done" }
@@ -108,7 +108,7 @@ export function clamp(n: number, min: number, max: number) {
 // asset protocol — so the webview never needs filesystem access of its
 // own to preview a user-picked file that could be located anywhere on
 // disk. `read_video_preview` grabs the video's first frame via ffmpeg.
-function useMediaPreview(path: string | null) {
+export function useMediaPreview(path: string | null) {
   const [state, setState] = useState<{ url: string | null; error: string | null }>({
     url: null,
     error: null,
@@ -144,7 +144,7 @@ function useImagePreview(path: string | null) {
 // preview box is actual image/video content vs. letterboxing (see
 // `containedRect` below). A data: URL decodes instantly from cache, so a
 // plain <img> load is simplest here; no Rust round-trip needed.
-function useNaturalSize(url: string | null) {
+export function useNaturalSize(url: string | null) {
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
 
   useEffect(() => {
@@ -193,7 +193,7 @@ export function containedRect(
 
 // Debounced data: URL preview for a text watermark, re-rendered via the
 // Rust-side `render_text_preview` command whenever any styling changes.
-function useTextPreview(
+export function useTextPreview(
   text: string,
   family: FontFamily,
   bold: boolean,

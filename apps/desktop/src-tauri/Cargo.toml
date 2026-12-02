@@ -29,6 +29,13 @@ base64 = "0.22"
 markit-core = { path = "../../../crates/markit-core" }
 markit-video = { path = "../../../crates/markit-video" }
 markit-batch = { path = "../../../crates/markit-batch" }
+# A no-op on every platform except Android — see the crate's own doc
+# comment. Left as a plain (not target-conditional) dependency so the
+# call site (`.plugin(tauri_plugin_markit_mobile::init())`) doesn't need
+# its own cfg gate; it's a tiny pure-Rust-plus-Kotlin crate, not a heavy
+# native binding like libheif-rs, so compiling it everywhere costs nothing.
+tauri-plugin-markit-mobile = { path = "plugins/tauri-plugin-markit-mobile" }
+tauri-plugin-os = "2.4.0"
 
 [dev-dependencies]
 tempfile = "3"

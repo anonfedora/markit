@@ -1,0 +1,23 @@
+[package]
+name = "tauri-plugin-markit-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+links = "tauri-plugin-markit-mobile"
+description = "Android-only native glue for markit: HEIC decode via the platform decoder, and saving results to the device's Photos."
+
+[lib]
+name = "tauri_plugin_markit_mobile"
+path = "src/lib.rs"
+
+[dependencies]
+tauri = { version = "2" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+base64 = "0.22"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

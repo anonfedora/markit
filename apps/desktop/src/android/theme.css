@@ -1,0 +1,296 @@
+/* Tokens mirror reference/markit-android-ui-handoff/tokens.json exactly.
+   This file is the one place allowed to hold literal colours/sizes/fonts —
+   every component references the custom properties below, never a raw
+   value (DESIGN_HANDOFF.md rule 5 / README.md rule B5). */
+
+@font-face {
+  font-family: "Fraunces";
+  src: url("./assets/fonts/fraunces_medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fraunces";
+  src: url("./assets/fonts/fraunces_semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fraunces";
+  src: url("./assets/fonts/fraunces_medium_italic.ttf") format("truetype");
+  font-weight: 500;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fraunces";
+  src: url("./assets/fonts/fraunces_semibold_italic.ttf") format("truetype");
+  font-weight: 600;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("./assets/fonts/ibm_plex_sans_regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("./assets/fonts/ibm_plex_sans_medium.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("./assets/fonts/ibm_plex_sans_semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Only loaded when AndroidApp mounts, so this never reaches the desktop
+   App.tsx tree — needed because `height: 100%` on the screen root (used
+   instead of 100vh so it also respects a parent that already subtracts
+   insets) only fills the viewport if every ancestor explicitly opts into
+   height: 100% too; by default #root sizes to its content instead. */
+html, body, #root {
+  height: 100%;
+  margin: 0;
+}
+
+.markit-android {
+  /* color.light */
+  --bg: #F7F6FB;
+  --surface: #FFFFFF;
+  --text: #211D3D;
+  --text2: #4A4566;
+  --muted: #6D6788;
+  --outline: #CFCBE0;
+  --divider: #EBE8F3;
+  --tint: #E6E2FA;
+  --tint2: #EFEDF7;
+  --accent: #423A8C;
+  --on-accent: #FFFFFF;
+  --on-accent-muted: #D5D0F2;
+  --success-bg: #E1F0E4;
+  --success-fg: #2F6E3F;
+  --error-bg: #F8E1DE;
+  --error-fg: #A5392F;
+  --badge-on-photo-bg: rgba(20, 16, 40, 0.55);
+  --badge-on-photo-fg: #FFFFFF;
+
+  /* color.fixed — never changes with theme */
+  --seal-gradient: conic-gradient(from 180deg, #F0D9A0, #A97E2F, #F0D9A0);
+  --seal-text: #2A2550;
+  --text-on-photo: #FFFFFF;
+
+  /* font */
+  --font-brand: "Fraunces", ui-serif, Georgia, serif;
+  --font-ui: "IBM Plex Sans", system-ui, sans-serif;
+
+  /* space */
+  --space-screen-padding: 16px;
+  --space-block-gap: 12px;
+  --space-card-padding: 12px;
+  --space-row-padding-v: 10px;
+  --space-row-padding-h: 12px;
+  --space-inline-gap: 8px;
+  --space-grid-gap: 4px;
+  --space-strip-gap: 6px;
+
+  /* radius */
+  --radius-pill: 999px;
+  --radius-card: 16px;
+  --radius-preview: 16px;
+  --radius-hero: 20px;
+  --radius-input: 12px;
+  --radius-chip: 8px;
+  --radius-thumb: 8px;
+  --radius-tile: 10px;
+  --radius-position-grid: 12px;
+  --radius-position-cell: 6px;
+
+  /* size */
+  --size-top-bar: 56px;
+  --size-step-progress: 3px;
+  --size-button: 48px;
+  --size-button-small: 36px;
+  --size-hero-button: 40px;
+  --size-icon-button: 40px;
+  --size-min-touch-target: 48px;
+  --size-segmented: 40px;
+  --size-input: 48px;
+  --size-chip: 32px;
+  --size-style-toggle: 36px;
+  --size-color-swatch: 24px;
+  --size-switch-w: 36px;
+  --size-switch-h: 20px;
+  --size-list-thumb: 32px;
+  --size-stacked-thumb: 28px;
+  --size-saved-mark-thumb: 36px;
+  --size-file-thumb: 40px;
+  --size-watermark-preview-h: 156px;
+  --size-placement-preview-h: 250px;
+  --size-position-grid: 96px;
+  --size-progress-ring: 132px;
+  --size-progress-ring-stroke: 10px;
+  --size-success-badge: 56px;
+  --size-icon: 22px;
+  --size-icon-in-button: 18px;
+
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+@media (prefers-color-scheme: dark) {
+  .markit-android {
+    --bg: #121020;
+    --surface: #1D1A2D;
+    --text: #ECE9F8;
+    --text2: #CDC8E4;
+    --muted: #9D97BA;
+    --outline: #3E3859;
+    --divider: #2A2640;
+    --tint: #38326A;
+    --tint2: #26223A;
+    --accent: #C4BBFF;
+    --on-accent: #221C4D;
+    --on-accent-muted: #463E80;
+    --success-bg: #1B3322;
+    --success-fg: #93D8A3;
+    --error-bg: #3E211E;
+    --error-fg: #F2A398;
+  }
+}
+
+/* ---- type scale (type.* in tokens.json) ---- */
+.type-wordmark { font: 600 20px/1.2 var(--font-brand); }
+.type-display { font: 500 22px/1.2 var(--font-brand); }
+.type-hero-title { font: 500 20px/1.2 var(--font-brand); }
+.type-progress-count { font: 500 26px/1.2 var(--font-brand); font-variant-numeric: tabular-nums; }
+.type-top-bar-title { font: 500 18px/1.2 var(--font-ui); }
+.type-button { font: 500 15px/1.2 var(--font-ui); }
+.type-button-small { font: 500 13px/1.2 var(--font-ui); }
+.type-input { font: 400 15px/1.2 var(--font-ui); }
+.type-body { font: 400 14px/1.4 var(--font-ui); }
+.type-list-title { font: 500 14px/1.3 var(--font-ui); }
+.type-file-name { font: 500 13px/1.2 var(--font-ui); }
+.type-meta { font: 400 12px/1.3 var(--font-ui); color: var(--muted); }
+.type-label { font: 500 12px/1.2 var(--font-ui); color: var(--muted); }
+.type-status-pill { font: 600 11px/1 var(--font-ui); }
+.type-photo-badge { font: 600 10px/1 var(--font-ui); }
+
+/* ---- shared component classes ---- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-inline-gap);
+  height: var(--size-button);
+  padding: 0 24px;
+  border-radius: var(--radius-pill);
+  border: none;
+  width: 100%;
+  cursor: pointer;
+}
+.btn:disabled { opacity: 0.38; cursor: not-allowed; }
+.btn-primary { background: var(--accent); color: var(--on-accent); }
+.btn-primary:active:not(:disabled) { background-image: linear-gradient(var(--on-accent-muted-overlay, rgba(255,255,255,0.12)), rgba(255,255,255,0.12)); }
+.btn-outline { background: transparent; color: var(--text); border: 1px solid var(--outline); }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-card);
+  padding: var(--space-card-padding);
+}
+
+.pill {
+  border-radius: var(--radius-pill);
+  padding: 2px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.status-pill--success { background: var(--success-bg); color: var(--success-fg); }
+.status-pill--running { background: var(--tint); color: var(--accent); }
+.status-pill--queued { background: var(--tint2); color: var(--muted); }
+.status-pill--failed { background: var(--error-bg); color: var(--error-fg); }
+
+.chip {
+  height: var(--size-chip);
+  padding: 0 14px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--outline);
+  background: transparent;
+  color: var(--text);
+  white-space: nowrap;
+}
+.chip[aria-pressed="true"] { background: var(--tint); border-color: transparent; }
+
+.segmented {
+  display: flex;
+  height: var(--size-segmented);
+  border-radius: var(--radius-input);
+  border: 1px solid var(--outline);
+  overflow: hidden;
+}
+.segmented button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  border: none;
+}
+.segmented button[aria-pressed="true"] { background: var(--tint); color: var(--text); }
+
+.input {
+  height: var(--size-input);
+  border-radius: var(--radius-input);
+  border: 1px solid var(--outline);
+  background: var(--surface);
+  color: var(--text);
+  padding: 0 var(--space-row-padding-h);
+  width: 100%;
+}
+
+.divider-line { height: 1px; background: var(--divider); border: none; }
+
+.position-grid {
+  width: var(--size-position-grid);
+  height: var(--size-position-grid);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 4px;
+  background: var(--tint2);
+  border-radius: var(--radius-position-grid);
+  padding: 6px;
+}
+.position-cell {
+  /* The 96dp grid token forces a visual cell smaller than the 48dp minimum
+     touch target (README rule 13/53) — each cell still fills its whole
+     grid track (no dead space between cells), which is the closest this
+     fixed-size control can get; there's no other interactive content
+     nearby to conflict with a slightly tight hit area. */
+  border-radius: var(--radius-position-cell);
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.position-cell[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+.position-cell-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--muted); }
+.position-cell[aria-pressed="true"] .position-cell-dot { background: var(--on-accent); }

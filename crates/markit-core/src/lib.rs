@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use image::{
     imageops::{resize, FilterType},
-    DynamicImage, ImageFormat, Rgba, RgbaImage,
+    DynamicImage, ImageDecoder, ImageFormat, Rgba, RgbaImage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,10 +29,19 @@ pub enum MarkitError {
     /// into a still image, or treating it as an unexpected failure).
     #[error("animated WebP watermarking isn't supported (only static WebP images are)")]
     AnimatedWebpUnsupported,
+    #[cfg(not(target_os = "android"))]
     #[error("HEIC/HEIF decoding failed: {0}")]
     Heic(#[from] libheif_rs::HeifError),
+    #[cfg(not(target_os = "android"))]
     #[error("HEIC/HEIF image has no decodable pixel data")]
     HeicNoPixelData,
+    /// On Android, HEIC bytes should never reach this crate — the Android
+    /// plugin decodes HEIC (via the platform's own BitmapFactory) before
+    /// handing bytes over. This is a defensive backstop, not an expected
+    /// path.
+    #[cfg(target_os = "android")]
+    #[error("HEIC/HEIF must be decoded by the platform before reaching markit-core on Android")]
+    HeicNotSupportedHere,
 }
 
 /// Watermark placement, expressed as fractions of the target image's
@@ -155,13 +164,7 @@ pub fn watermark_bytes(
     // result is always written out as JPEG instead of round-tripping the
     // original format.
     if is_heic(source) {
-        let mut base = decode_heic(source)?;
-        composite(&mut base, watermark, placement);
-        let rgb = DynamicImage::ImageRgba8(base).to_rgb8();
-        let mut out = Cursor::new(Vec::new());
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality);
-        encoder.encode_image(&rgb)?;
-        return Ok((out.into_inner(), ImageFormat::Jpeg));
+        return watermark_heic(source, watermark, placement, jpeg_quality);
     }
 
     let format = image::guess_format(source)?;
@@ -181,7 +184,25 @@ pub fn watermark_bytes(
         return Err(MarkitError::AnimatedWebpUnsupported);
     }
 
-    let decoded = image::load_from_memory_with_format(source, format)?;
+    // A phone camera JPEG is usually stored exactly as the sensor captured
+    // it (landscape pixel data) with an EXIF `Orientation` tag telling
+    // viewers to rotate it for display — `load_from_memory_with_format`
+    // decodes the raw, *unrotated* pixels and ignores that tag entirely.
+    // Compositing onto that raw buffer places the watermark correctly
+    // relative to the stored (landscape) pixels but wrong relative to
+    // what every viewer actually displays (portrait) — and since the
+    // encoders below don't write an orientation tag of their own, the
+    // output has no way to self-correct either: confirmed on real
+    // portrait phone photos coming out sideways, watermark included.
+    // Reading the tag and physically rotating the decoded pixels to match
+    // (rather than trying to preserve and re-write the tag) means the
+    // output needs no orientation metadata to display correctly.
+    let mut decoder = image::ImageReader::with_format(Cursor::new(source), format).into_decoder()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut decoded = DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
     let had_alpha = decoded.color().has_alpha();
 
     let mut base = decoded.to_rgba8();
@@ -221,6 +242,7 @@ fn is_heic(source: &[u8]) -> bool {
     )
 }
 
+#[cfg(not(target_os = "android"))]
 fn decode_heic(source: &[u8]) -> Result<RgbaImage, MarkitError> {
     use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
 
@@ -243,13 +265,52 @@ fn decode_heic(source: &[u8]) -> Result<RgbaImage, MarkitError> {
     RgbaImage::from_raw(width, height, buf).ok_or(MarkitError::HeicNoPixelData)
 }
 
+#[cfg(not(target_os = "android"))]
+fn watermark_heic(
+    source: &[u8],
+    watermark: &RgbaImage,
+    placement: &Placement,
+    jpeg_quality: u8,
+) -> Result<(Vec<u8>, ImageFormat), MarkitError> {
+    let mut base = decode_heic(source)?;
+    composite(&mut base, watermark, placement);
+    let rgb = DynamicImage::ImageRgba8(base).to_rgb8();
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, jpeg_quality);
+    encoder.encode_image(&rgb)?;
+    Ok((out.into_inner(), ImageFormat::Jpeg))
+}
+
+/// On Android, HEIC bytes should never reach `watermark_bytes` — the
+/// Android plugin decodes HEIC itself (via `BitmapFactory`) before handing
+/// bytes to this crate. This is a defensive backstop, not an expected path.
+#[cfg(target_os = "android")]
+fn watermark_heic(
+    _source: &[u8],
+    _watermark: &RgbaImage,
+    _placement: &Placement,
+    _jpeg_quality: u8,
+) -> Result<(Vec<u8>, ImageFormat), MarkitError> {
+    Err(MarkitError::HeicNotSupportedHere)
+}
+
+#[cfg(not(target_os = "android"))]
+fn load_heic_bytes(source: &[u8]) -> Result<DynamicImage, MarkitError> {
+    Ok(DynamicImage::ImageRgba8(decode_heic(source)?))
+}
+
+#[cfg(target_os = "android")]
+fn load_heic_bytes(_source: &[u8]) -> Result<DynamicImage, MarkitError> {
+    Err(MarkitError::HeicNotSupportedHere)
+}
+
 /// Decodes any image this crate can watermark — including HEIC/HEIF,
 /// which `image::load_from_memory` doesn't know about — into a
 /// [`DynamicImage`]. Shared by watermarking and by callers (e.g. the
 /// desktop app's file preview) that just need the decoded pixels.
 pub fn load_image_bytes(source: &[u8]) -> Result<DynamicImage, MarkitError> {
     if is_heic(source) {
-        Ok(DynamicImage::ImageRgba8(decode_heic(source)?))
+        load_heic_bytes(source)
     } else {
         Ok(image::load_from_memory(source)?)
     }
@@ -404,5 +465,69 @@ mod tests {
 
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert!(!decoded.color().has_alpha());
+    }
+
+    /// Encodes a plain JPEG and splices a minimal EXIF `APP1` segment
+    /// right after the SOI marker, carrying just one IFD entry: tag
+    /// `0x0112` (Orientation), type `3` (SHORT), the given value. Real
+    /// phone camera JPEGs carry exactly this tag — this builds a
+    /// deliberately minimal one instead of depending on a real sample
+    /// file, so the test exercises exactly the one thing in question.
+    fn jpeg_with_exif_orientation(img: &RgbaImage, orientation: u16) -> Vec<u8> {
+        let mut plain = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(img.clone()).to_rgb8().write_to(&mut plain, ImageFormat::Jpeg).unwrap();
+        let plain = plain.into_inner();
+        assert_eq!(&plain[0..2], &[0xFF, 0xD8], "not a JPEG (missing SOI marker)");
+
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II*\0"); // little-endian TIFF header
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // offset of first IFD
+        tiff.extend_from_slice(&1u16.to_le_bytes()); // one IFD entry
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // tag: Orientation
+        tiff.extend_from_slice(&3u16.to_le_bytes()); // type: SHORT
+        tiff.extend_from_slice(&1u32.to_le_bytes()); // count: 1
+        tiff.extend_from_slice(&orientation.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]); // SHORT value is padded to 4 bytes
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+
+        let mut app1_payload = Vec::new();
+        app1_payload.extend_from_slice(b"Exif\0\0");
+        app1_payload.extend_from_slice(&tiff);
+
+        let mut app1 = Vec::new();
+        app1.extend_from_slice(&[0xFF, 0xE1]);
+        app1.extend_from_slice(&((app1_payload.len() + 2) as u16).to_be_bytes());
+        app1.extend_from_slice(&app1_payload);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&plain[0..2]); // SOI
+        out.extend_from_slice(&app1);
+        out.extend_from_slice(&plain[2..]); // everything else, unchanged
+        out
+    }
+
+    #[test]
+    fn respects_exif_orientation_when_compositing_jpeg() {
+        // A landscape source: a real portrait phone photo stored exactly
+        // this way (sensor-orientation pixels) plus an EXIF tag saying
+        // "rotate 90° clockwise to display" is exactly the shape that
+        // triggered real sideways-photo output.
+        let img = solid_rgba(20, 10, Rgba([10, 10, 10, 255]));
+        let watermark = solid_rgba(4, 4, Rgba([255, 255, 255, 255]));
+
+        let untagged = jpeg_with_exif_orientation(&img, 1); // 1 = no transform
+        let (untagged_out, _) =
+            watermark_bytes(&untagged, &watermark, &Placement::default(), DEFAULT_JPEG_QUALITY).unwrap();
+        let untagged_decoded = image::load_from_memory(&untagged_out).unwrap();
+        assert_eq!((untagged_decoded.width(), untagged_decoded.height()), (20, 10));
+
+        let rotated = jpeg_with_exif_orientation(&img, 6); // 6 = rotate 90° CW
+        let (rotated_out, _) =
+            watermark_bytes(&rotated, &watermark, &Placement::default(), DEFAULT_JPEG_QUALITY).unwrap();
+        let rotated_decoded = image::load_from_memory(&rotated_out).unwrap();
+        // If the orientation tag were ignored (the bug), this would still
+        // come out 20x10 — physically rotating the pixels to match what
+        // every viewer displays means the output itself is 10x20.
+        assert_eq!((rotated_decoded.width(), rotated_decoded.height()), (10, 20));
     }
 }

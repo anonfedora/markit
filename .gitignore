@@ -2,3 +2,8 @@
 .DS_Store
 .claude/
 reference
+
+# Signing secrets — never committed, regardless of where they end up.
+*.jks
+*.keystore
+keystore.properties
