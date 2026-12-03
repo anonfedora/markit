@@ -18,6 +18,12 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 base64 = "0.22"
+
+# Only `mobile.rs` (itself `#[cfg(target_os = "android")]`-gated in lib.rs)
+# references markit-video — scoping the dependency itself to Android too
+# means desktop platforms never link it in at all for this crate, not just
+# never call into it.
+[target.'cfg(target_os = "android")'.dependencies]
 markit-video = { path = "../../../../../crates/markit-video" }
 
 [build-dependencies]
