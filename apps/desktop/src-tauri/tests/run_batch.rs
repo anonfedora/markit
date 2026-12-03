@@ -1,7 +1,9 @@
 //! Exercises the exact code path the "Watermark files" button in the UI
-//! triggers — `run_batch_sync` plus sidecar resolution — against real
-//! image and video files. This is the GUI's run_batch command minus the
-//! AppHandle/IPC plumbing, which can't be driven by clicking in a test.
+//! triggers — `run_batch_with_backend` plus sidecar resolution — against
+//! real image and video files. This is the GUI's run_batch command minus
+//! the AppHandle/IPC plumbing, which can't be driven by clicking in a
+//! test (and which this binary deliberately never links against at all —
+//! see `run_batch_with_backend`'s own doc comment).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,7 +11,15 @@ use std::sync::{Arc, Mutex};
 
 use markit_batch::JobEvent;
 use markit_core::{Placement, WatermarkSource};
-use markit_desktop_lib::{run_batch_sync, sidecar_or_path};
+use markit_desktop_lib::{run_batch_with_backend, sidecar_or_path};
+use markit_video::Ffmpeg;
+
+fn test_backend() -> Arc<Ffmpeg> {
+    Arc::new(Ffmpeg {
+        ffmpeg_bin: sidecar_or_path("ffmpeg"),
+        ffprobe_bin: sidecar_or_path("ffprobe"),
+    })
+}
 
 fn ffmpeg_available() -> bool {
     Command::new("ffmpeg").arg("-version").output().is_ok()
@@ -122,8 +132,8 @@ fn run_batch_end_to_end_with_real_image_and_video() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let events_sink = events.clone();
 
-    let summary = run_batch_sync(
-        None,
+    let summary = run_batch_with_backend(
+        test_backend(),
         vec![photo.clone(), clip.clone()],
         WatermarkSource::Image(logo),
         out_dir.clone(),
@@ -181,8 +191,8 @@ fn run_batch_with_text_watermark() {
         photo.to_str().unwrap(),
     ]);
 
-    let summary = run_batch_sync(
-        None,
+    let summary = run_batch_with_backend(
+        test_backend(),
         vec![photo.clone()],
         WatermarkSource::Text(markit_core::TextWatermark {
             text: "© Test\nSecond line".to_string(),
@@ -253,8 +263,8 @@ fn run_batch_sync_honors_cancellation() {
     let cancel = markit_batch::CancelHandle::new();
     cancel.cancel();
 
-    let summary = run_batch_sync(
-        None,
+    let summary = run_batch_with_backend(
+        test_backend(),
         vec![photo],
         WatermarkSource::Image(logo),
         out_dir.clone(),

@@ -334,7 +334,11 @@ pub fn sidecar_or_path(name: &str) -> String {
 /// so it's callable (and testable) without a live `AppHandle` — `app` is
 /// `None` on desktop and in tests (its `Ffmpeg` backend needs no app
 /// handle at all); Android's backend needs a real one, so `run_batch`
-/// always passes `Some` there.
+/// always passes `Some` there. Thin: just resolves the right
+/// `VideoBackend` and hands off to `run_batch_with_backend`, which is the
+/// part integration tests actually call — keeping `AppHandle` (a complex,
+/// deeply generic Tauri type) out of the signature any external test
+/// crate links against.
 pub fn run_batch_sync(
     app: Option<AppHandle>,
     inputs: Vec<PathBuf>,
@@ -356,6 +360,23 @@ pub fn run_batch_sync(
             ffprobe_bin: sidecar_or_path("ffprobe"),
         })
     };
+    run_batch_with_backend(video_backend, inputs, watermark, output_dir, placement, jpeg_quality, cancel, on_event)
+}
+
+/// The actual batch-config-and-dispatch logic, taking an already-resolved
+/// `VideoBackend` directly rather than an `AppHandle` — this is what
+/// `tests/run_batch.rs` calls, so the integration test binary never links
+/// against `tauri::AppHandle` at all.
+pub fn run_batch_with_backend(
+    video_backend: Arc<dyn VideoBackend>,
+    inputs: Vec<PathBuf>,
+    watermark: WatermarkSource,
+    output_dir: PathBuf,
+    placement: Placement,
+    jpeg_quality: u8,
+    cancel: CancelHandle,
+    on_event: impl Fn(JobEvent) + Send + Sync + 'static,
+) -> Result<BatchSummary, String> {
     let config = BatchConfig {
         watermark,
         placement,
