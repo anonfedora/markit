@@ -103,7 +103,7 @@ export function Home({
             Watermark a batch
           </h1>
           <p className="type-body" style={{ color: "var(--on-accent-muted)", margin: "4px 0 16px", maxWidth: "70%" }}>
-            Up to 100 photos at once, all on your phone.
+            Up to 100 files at once, all on your phone.
           </p>
           <button
             onClick={onNewBatch}
@@ -185,7 +185,7 @@ export function Home({
                   <ListRow
                     thumb={<StackedThumbs urls={batch.thumbDataUrls} />}
                     title={batch.name}
-                    meta={`${batch.total} photos · ${new Date(batch.dateIso).toLocaleDateString(undefined, { weekday: "short" })}`}
+                    meta={`${batch.total} file${batch.total === 1 ? "" : "s"} · ${new Date(batch.dateIso).toLocaleDateString(undefined, { weekday: "short" })}`}
                     trailing={
                       batch.failed > 0 ? (
                         <StatusPill variant="failed" label={`${batch.failed} failed`} />

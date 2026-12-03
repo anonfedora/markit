@@ -179,7 +179,7 @@ export function PlacementScreen({
         </div>
       </ScreenBody>
       <BottomBar>
-        <PrimaryButton onClick={onContinue}>Watermark {inputs.length} photo{inputs.length === 1 ? "" : "s"}</PrimaryButton>
+        <PrimaryButton onClick={onContinue}>Watermark {inputs.length} file{inputs.length === 1 ? "" : "s"}</PrimaryButton>
       </BottomBar>
     </div>
   );

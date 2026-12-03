@@ -20,6 +20,10 @@ pub enum VideoError {
     WatermarkDimensions(#[from] image::ImageError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// A non-subprocess backend's own failure (e.g. Android's FFmpegKit
+    /// plugin call) — not spawn/exit-code/probe-shaped like the others.
+    #[error("{0}")]
+    Backend(String),
 }
 
 #[derive(Debug, Clone)]
@@ -88,29 +92,7 @@ impl Ffmpeg {
 
         let (wm_width, wm_height) = image::image_dimensions(watermark_png)?;
         let watermark_aspect = wm_height as f32 / wm_width.max(1) as f32;
-        let filter = build_filter(placement, watermark_aspect);
-        let video_bitrate = info.bitrate.unwrap_or(6_000_000);
-
-        let mut args: Vec<String> = vec![
-            "-y".into(),
-            "-i".into(),
-            input.to_string_lossy().into_owned(),
-            "-i".into(),
-            watermark_png.to_string_lossy().into_owned(),
-            "-filter_complex".into(),
-            filter,
-            "-map".into(),
-            "0:a?".into(),
-            "-c:v".into(),
-            "libx264".into(),
-            "-b:v".into(),
-            video_bitrate.to_string(),
-            "-pix_fmt".into(),
-            "yuv420p".into(),
-        ];
-        if info.has_audio {
-            args.extend(["-c:a".into(), "copy".into()]);
-        }
+        let mut args = build_ffmpeg_args(&info, watermark_aspect, placement, input, watermark_png);
         args.extend([
             "-progress".into(),
             "pipe:1".into(),
@@ -179,6 +161,88 @@ impl Ffmpeg {
             ));
         }
         Ok(())
+    }
+}
+
+/// Builds the ffmpeg argument list for watermarking `input` with
+/// `watermark_png` per `placement`, up through the optional `-c:a copy` —
+/// everything platform-independent. Does **not** include the output path
+/// or any diagnostic/progress flags, since those differ: desktop appends
+/// `-progress pipe:1 -nostats -loglevel error <output>` before spawning a
+/// subprocess; the Android backend (which gets progress natively from
+/// FFmpegKit's statistics callback) just appends `<output>`.
+pub fn build_ffmpeg_args(
+    info: &VideoInfo,
+    watermark_aspect: f32,
+    placement: &Placement,
+    input: &Path,
+    watermark_png: &Path,
+) -> Vec<String> {
+    let filter = build_filter(placement, watermark_aspect);
+    let video_bitrate = info.bitrate.unwrap_or(6_000_000);
+
+    let mut args: Vec<String> = vec![
+        "-y".into(),
+        "-i".into(),
+        input.to_string_lossy().into_owned(),
+        "-i".into(),
+        watermark_png.to_string_lossy().into_owned(),
+        "-filter_complex".into(),
+        filter,
+        "-map".into(),
+        "0:a?".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-b:v".into(),
+        video_bitrate.to_string(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+    ];
+    if info.has_audio {
+        args.extend(["-c:a".into(), "copy".into()]);
+    }
+    args
+}
+
+/// A video-watermarking backend: desktop shells out to `ffmpeg`/`ffprobe`
+/// as subprocesses ([`Ffmpeg`]); Android links `ffmpeg-kit-maintained` as a
+/// native library instead, since Android's W^X hardening blocks executing
+/// any binary an app stages into its own storage, no matter how it got
+/// there — only properly bundled `.so`s loaded via the normal native
+/// library loader are exempt. `progress` is an owned, boxed closure
+/// (rather than a borrowed `&dyn Fn`) so an implementation can move it
+/// into something that must outlive the call itself — the Android backend
+/// moves it into a `tauri::ipc::Channel`, whose `'static` bound a borrowed
+/// reference couldn't satisfy — and call it from a different thread than
+/// the one blocking on the call (FFmpegKit's statistics callback runs on
+/// its own executor, not the caller's thread).
+pub trait VideoBackend: std::fmt::Debug + Send + Sync {
+    fn probe(&self, input: &Path) -> Result<VideoInfo, VideoError>;
+
+    fn watermark_video(
+        &self,
+        input: &Path,
+        watermark_png: &Path,
+        placement: &Placement,
+        output: &Path,
+        progress: Box<dyn Fn(f32) + Send + Sync>,
+    ) -> Result<(), VideoError>;
+}
+
+impl VideoBackend for Ffmpeg {
+    fn probe(&self, input: &Path) -> Result<VideoInfo, VideoError> {
+        Ffmpeg::probe(self, input)
+    }
+
+    fn watermark_video(
+        &self,
+        input: &Path,
+        watermark_png: &Path,
+        placement: &Placement,
+        output: &Path,
+        progress: Box<dyn Fn(f32) + Send + Sync>,
+    ) -> Result<(), VideoError> {
+        Ffmpeg::watermark_video(self, input, watermark_png, placement, output, progress)
     }
 }
 

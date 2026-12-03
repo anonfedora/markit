@@ -209,7 +209,7 @@ export function Processing({
       {confirmingCancel && (
         <ConfirmDialog
           title="Cancel this batch?"
-          body="Photos already finished will keep their watermark. The rest will be skipped."
+          body="Files already finished will keep their watermark. The rest will be skipped."
           confirmLabel="Cancel batch"
           onConfirm={() => {
             setConfirmingCancel(false);

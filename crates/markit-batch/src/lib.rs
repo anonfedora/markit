@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use markit_core::{Placement, WatermarkSource};
-use markit_video::Ffmpeg;
+use markit_video::{Ffmpeg, VideoBackend};
 use rayon::ThreadPoolBuilder;
 use serde::Serialize;
 
@@ -89,7 +89,10 @@ pub struct BatchConfig {
     pub placement: Placement,
     pub output_dir: PathBuf,
     pub jpeg_quality: u8,
-    pub ffmpeg: Ffmpeg,
+    /// Desktop's `Ffmpeg` shells out to subprocesses; Android's backend
+    /// (defined in `src-tauri`, since it needs a Tauri `AppHandle`) links
+    /// `ffmpeg-kit-maintained` as a native library instead.
+    pub video_backend: Arc<dyn VideoBackend>,
     /// Images process in parallel; this bounds how many at once.
     pub image_concurrency: usize,
     /// Each video transcode is itself CPU-heavy, so this stays low.
@@ -103,7 +106,7 @@ impl Default for BatchConfig {
             placement: Placement::default(),
             output_dir: PathBuf::new(),
             jpeg_quality: markit_core::DEFAULT_JPEG_QUALITY,
-            ffmpeg: Ffmpeg::default(),
+            video_backend: Arc::new(Ffmpeg::default()),
             image_concurrency: num_cpus(),
             video_concurrency: 2,
         }
@@ -266,7 +269,7 @@ pub fn run_batch(
         let cancel = cancel.clone();
         let placement = config.placement;
         let output_dir = config.output_dir.clone();
-        let ffmpeg = config.ffmpeg.clone();
+        let video_backend = config.video_backend.clone();
 
         pool.install(|| {
             use rayon::prelude::*;
@@ -290,17 +293,18 @@ pub fn run_batch(
                 let output_path = output_dir.join(path.file_name().unwrap());
                 let on_event_progress = on_event.clone();
                 let path_for_progress = path.clone();
-                let result = ffmpeg.watermark_video(
+                let progress: Box<dyn Fn(f32) + Send + Sync> = Box::new(move |fraction: f32| {
+                    on_event_progress(JobEvent::Progress {
+                        path: path_for_progress.clone(),
+                        fraction,
+                    });
+                });
+                let result = video_backend.watermark_video(
                     path,
                     &watermark_png,
                     &placement,
                     &output_path,
-                    move |fraction| {
-                        on_event_progress(JobEvent::Progress {
-                            path: path_for_progress.clone(),
-                            fraction,
-                        });
-                    },
+                    progress,
                 );
                 match result {
                     Ok(()) => {

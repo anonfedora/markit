@@ -123,6 +123,7 @@ fn run_batch_end_to_end_with_real_image_and_video() {
     let events_sink = events.clone();
 
     let summary = run_batch_sync(
+        None,
         vec![photo.clone(), clip.clone()],
         WatermarkSource::Image(logo),
         out_dir.clone(),
@@ -181,6 +182,7 @@ fn run_batch_with_text_watermark() {
     ]);
 
     let summary = run_batch_sync(
+        None,
         vec![photo.clone()],
         WatermarkSource::Text(markit_core::TextWatermark {
             text: "© Test\nSecond line".to_string(),
@@ -252,6 +254,7 @@ fn run_batch_sync_honors_cancellation() {
     cancel.cancel();
 
     let summary = run_batch_sync(
+        None,
         vec![photo],
         WatermarkSource::Image(logo),
         out_dir.clone(),

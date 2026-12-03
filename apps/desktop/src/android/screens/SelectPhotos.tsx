@@ -52,15 +52,15 @@ export function SelectPhotos({
 }) {
   return (
     <div className="markit-android" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      <TopBar title="Select photos" onBack={onBack} stepLabel="2 of 3" />
+      <TopBar title="Select files" onBack={onBack} stepLabel="2 of 3" />
       <StepProgress fraction={2 / 3} />
       <ScreenBody>
         {inputs.length === 0 ? (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "40px 0" }}>
             <p className="type-body" style={{ color: "var(--muted)", textAlign: "center" }}>
-              Choose the photos you want to watermark.
+              Choose the photos or videos you want to watermark.
             </p>
-            <PrimaryButton onClick={onPick}>Choose photos</PrimaryButton>
+            <PrimaryButton onClick={onPick}>Choose files</PrimaryButton>
           </div>
         ) : (
           <>

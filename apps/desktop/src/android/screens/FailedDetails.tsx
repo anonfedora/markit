@@ -24,10 +24,10 @@ export function FailedDetails({
 
   return (
     <div className="markit-android" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      <TopBar title="Failed photos" onBack={onBack} />
+      <TopBar title="Failed files" onBack={onBack} />
       <ScreenBody>
         <p className="type-meta" style={{ margin: 0 }}>
-          {failed.length} photo{failed.length === 1 ? "" : "s"} couldn&rsquo;t be watermarked. The reason
+          {failed.length} file{failed.length === 1 ? "" : "s"} couldn&rsquo;t be watermarked. The reason
           from each one is below — retrying runs just these again.
         </p>
         <div className="card" style={{ width: "100%", padding: 0 }}>
@@ -58,7 +58,7 @@ export function FailedDetails({
       </ScreenBody>
       <BottomBar>
         <PrimaryButton onClick={onRetryFailed} disabled={retryableCount === 0}>
-          Retry {retryableCount} photo{retryableCount === 1 ? "" : "s"}
+          Retry {retryableCount} file{retryableCount === 1 ? "" : "s"}
         </PrimaryButton>
       </BottomBar>
     </div>

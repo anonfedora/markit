@@ -76,19 +76,25 @@ quality.
   ffmpeg installed themselves (see [Development](#development) for how
   this is staged locally)
 
-**Android** (images only — video is desktop-only for now)
-- A native mobile wizard: pick photos, set up an image or styled-text
-  watermark, place and size it on a live preview, run the batch, then
-  save to Photos or share — same placement/sizing model as desktop
-- Up to 100 photos per batch — Android's own system Photo Picker enforces
+**Android**
+- A native mobile wizard: pick photos or videos, set up an image or
+  styled-text watermark, place and size it on a live preview, run the
+  batch, then save to Photos or share — same placement/sizing model as
+  desktop
+- Video watermarking works the same as desktop (same placement math,
+  bitrate-matched output, audio preserved) but via a linked native
+  library (`ffmpeg-kit-maintained`) instead of a spawned `ffmpeg`
+  subprocess — Android's W^X hardening blocks executing any binary an
+  app stages into its own storage, which rules out a sidecar the way
+  desktop uses one. See `docs/THIRD-PARTY-NOTICES.md` for the licensing
+  note this carries
+- Up to 100 files per batch — Android's own system Photo Picker enforces
   this cap; it isn't something the app can raise
 - Runs as a foreground service with a progress notification, so a batch
   keeps going if you switch apps or lock the screen, with a completion
   notification you can tap to come back and save the results
 - HEIC decodes natively via the platform (no `libheif` needed on Android)
   and always comes out as JPEG, same as desktop
-- Selecting a video is rejected with a clear message rather than
-  attempted or crashing
 
 ## Installing a release build
 
@@ -111,8 +117,8 @@ cause — no code-signing certificate yet). Click "More info" → "Run anyway".
 
 **Android**: download the `.apk` from the Releases page and open it on
 your device — Android will prompt you to allow installs from this source
-the first time. Requires Android 9 (API 28) or newer. Images only; a
-batch is capped at 100 photos (see [Features](#features)).
+the first time. Requires Android 9 (API 28) or newer. A batch is capped
+at 100 files (see [Features](#features)).
 
 ## Repository layout
 

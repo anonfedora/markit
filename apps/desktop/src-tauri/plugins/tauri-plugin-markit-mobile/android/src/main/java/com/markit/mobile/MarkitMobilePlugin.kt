@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -21,9 +22,13 @@ import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFprobeKit
+import com.arthenica.ffmpegkit.ReturnCode
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -74,6 +79,18 @@ class UpdateProcessingArgs {
 class NotifyBatchCompleteArgs {
   var succeeded: Int = 0
   var total: Int = 0
+}
+
+@InvokeArg
+class ProbeVideoArgs {
+  lateinit var path: String
+}
+
+@InvokeArg
+class WatermarkVideoArgs {
+  lateinit var args: Array<String>
+  var durationSecs: Double = 0.0
+  lateinit var progress: Channel
 }
 
 @TauriPlugin
@@ -162,7 +179,6 @@ class MarkitMobilePlugin(private val activity: Activity) : Plugin(activity) {
       try {
         val args = invoke.parseArgs(StageContentUriArgs::class.java)
         val uri = Uri.parse(args.uri)
-        rejectIfVideo(uri)
         val isHeic = activity.contentResolver.openInputStream(uri)?.use { raw ->
           val buffered = BufferedInputStream(raw, 12)
           val header = ByteArray(12)
@@ -208,27 +224,6 @@ class MarkitMobilePlugin(private val activity: Activity) : Plugin(activity) {
       } catch (ex: Exception) {
         invoke.reject(ex.message ?: "failed to stage file")
       }
-    }
-  }
-
-  // Android v1 is images-only (see `IMAGE_EXTS`'s doc comment on the Rust
-  // side) — the system picker is already filtered to image MIME types,
-  // but that filter is advisory only (a user can still reach an arbitrary
-  // file through the picker's own "Browse" entry point into a file
-  // manager), and a real video is routinely tens to hundreds of MB. Both
-  // `stageContentUri` and `previewContentUri` below used to read the
-  // *entire* file into memory unconditionally before looking at what it
-  // was — harmless for a real photo, but confirmed on-device to OOM-crash
-  // the whole process on an ordinary .mp4/.mov: the same failure mode
-  // `applyExifOrientation`'s sibling fix addressed for oversized images,
-  // just triggered here by a file that was never an image to begin with.
-  // `getType` is a fast metadata-only query — no stream is opened, no
-  // bytes are read — so this runs before either function touches the
-  // file's contents at all.
-  private fun rejectIfVideo(uri: Uri) {
-    val mimeType = activity.contentResolver.getType(uri)
-    if (mimeType != null && mimeType.startsWith("video/")) {
-      throw Exception("Videos aren't supported yet on Android — please choose a photo instead.")
     }
   }
 
@@ -292,13 +287,46 @@ class MarkitMobilePlugin(private val activity: Activity) : Plugin(activity) {
   // `BitmapFactory` can't even read the bounds (an exotic format it
   // doesn't recognize), falling back to the raw bytes is still correct —
   // the Rust side sniffs and decodes those by real content, not by name.
+  // A video's picked `content://` URI goes through here too (the Rust/TS
+  // side calls this same command regardless of media type) — but never
+  // down the image branch below, which reads the *entire* file into a
+  // Kotlin byte array. Confirmed on-device, before video was supported at
+  // all, that doing so for an ordinary .mp4/.mov OOM-crashes the whole
+  // process: the same failure mode `applyExifOrientation`'s sibling fix
+  // addressed for oversized images, just triggered by a file that was
+  // never an image to begin with. `MediaMetadataRetriever` reads directly
+  // from the `content://` Uri via the platform's own decoder — no bytes
+  // ever pass through this process' own heap except the one extracted,
+  // already-downscaled frame.
+  private fun extractVideoFrameJpeg(uri: Uri, maxDimension: Int): ByteArray {
+    val retriever = MediaMetadataRetriever()
+    try {
+      retriever.setDataSource(activity, uri)
+      val frame = retriever.getScaledFrameAtTime(
+        0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxDimension, maxDimension,
+      ) ?: retriever.frameAtTime ?: throw Exception("could not extract a frame from $uri")
+      val out = ByteArrayOutputStream()
+      frame.compress(Bitmap.CompressFormat.JPEG, heicReencodeQuality, out)
+      frame.recycle()
+      return out.toByteArray()
+    } finally {
+      retriever.release()
+    }
+  }
+
   @Command
   fun previewContentUri(invoke: Invoke) {
     executor.execute {
       try {
         val args = invoke.parseArgs(PreviewContentUriArgs::class.java)
         val uri = Uri.parse(args.uri)
-        rejectIfVideo(uri)
+        val mimeType = activity.contentResolver.getType(uri)
+        if (mimeType != null && mimeType.startsWith("video/")) {
+          val result = JSObject()
+          result.put("bytesBase64", Base64.encodeToString(extractVideoFrameJpeg(uri, args.maxDimension), Base64.NO_WRAP))
+          invoke.resolve(result)
+          return@execute
+        }
         val bytes = activity.contentResolver.openInputStream(uri)?.use { it.readBytes() }
           ?: throw Exception("could not open input stream for $uri")
 
@@ -375,9 +403,10 @@ class MarkitMobilePlugin(private val activity: Activity) : Plugin(activity) {
 
   // There's no "pick an output folder" on Android (see the plan this
   // plugin implements) — watermarked results are staged in the app's
-  // private cache, then copied here into the device's Pictures via
-  // MediaStore, the Android equivalent of "Show in folder" for a user
-  // who wants to actually find their photos afterward.
+  // private cache, then copied here into the device's Pictures/Movies via
+  // MediaStore (split by the file's real media type — see below), the
+  // Android equivalent of "Show in folder" for a user who wants to
+  // actually find their results afterward.
   @Command
   fun exportFiles(invoke: Invoke) {
     try {
@@ -406,16 +435,28 @@ class MarkitMobilePlugin(private val activity: Activity) : Plugin(activity) {
           throw Exception("file does not exist: ${args.paths[i]}")
         }
         val mimeType = args.mimeTypes.getOrElse(i) { "image/jpeg" }
+        // MediaStore enforces that an inserted item's collection matches
+        // its media type — confirmed on-device that inserting a video's
+        // MIME type into the Images collection is rejected outright
+        // ("MIME type video/mp4 cannot be inserted into .../images/media;
+        // expected MIME type under image/*"). The relative-path base must
+        // follow the same split: Pictures/ for images, Movies/ for video.
+        val isVideo = mimeType.startsWith("video/")
+        val collection = if (isVideo) {
+          MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+          MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val relativeDir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
 
         val values = ContentValues().apply {
           put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
           put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Markit")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "$relativeDir/Markit")
           }
         }
 
-        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val itemUri = resolver.insert(collection, values)
           ?: throw Exception("failed to create a Photos entry for ${file.name}")
 
@@ -555,6 +596,91 @@ class MarkitMobilePlugin(private val activity: Activity) : Plugin(activity) {
       invoke.resolve(JSObject())
     } catch (ex: Exception) {
       invoke.reject(ex.message ?: "failed to show the batch-complete notification")
+    }
+  }
+
+  // Mirrors desktop's `Ffmpeg::probe` (which shells out to `ffprobe` and
+  // scrapes its JSON output) — but reads `MediaInformation`'s typed
+  // fields directly, since FFprobeKit is a linked library here, not a
+  // subprocess with stdout to parse.
+  @Command
+  fun probeVideo(invoke: Invoke) {
+    executor.execute {
+      try {
+        val args = invoke.parseArgs(ProbeVideoArgs::class.java)
+        val session = FFprobeKit.getMediaInformation(args.path)
+        val info = session.mediaInformation
+          ?: throw Exception("ffprobe could not read ${args.path}: ${session.failStackTrace}")
+        val videoStream = info.streams?.firstOrNull { it.type == "video" }
+          ?: throw Exception("no video stream in ${args.path}")
+        val hasAudio = info.streams?.any { it.type == "audio" } ?: false
+
+        val result = JSObject()
+        result.put("width", videoStream.width?.toString()?.toIntOrNull() ?: 0)
+        result.put("height", videoStream.height?.toString()?.toIntOrNull() ?: 0)
+        result.put("durationSecs", info.duration?.toDoubleOrNull() ?: 0.0)
+        // `JSObject.put` with a null value drops the key entirely rather
+        // than writing JSON `null` — fine here, since Rust's `Option<u64>`
+        // treats a missing field the same as an explicit `null`.
+        result.put("bitrate", (info.bitrate ?: videoStream.bitrate)?.toLongOrNull())
+        result.put("hasAudio", hasAudio)
+        invoke.resolve(result)
+      } catch (ex: Exception) {
+        invoke.reject(ex.message ?: "failed to probe video")
+      }
+    }
+  }
+
+  // Runs the exact ffmpeg argument list Rust already built (via
+  // `markit_video::build_ffmpeg_args` — same filter-graph/bitrate/audio
+  // logic desktop's subprocess path uses) through FFmpegKit instead of
+  // spawning a subprocess — Android's W^X hardening blocks executing any
+  // binary an app stages into its own storage, confirmed on-device, so a
+  // bundled ffmpeg binary isn't an option here the way it is on desktop.
+  // `args` already ends with the output path; nothing else is appended.
+  @Command
+  fun watermarkVideo(invoke: Invoke) {
+    executor.execute {
+      try {
+        val parsed = invoke.parseArgs(WatermarkVideoArgs::class.java)
+        val durationMs = (parsed.durationSecs * 1000.0).coerceAtLeast(1.0)
+        // FFmpegKit's statistics callback can report `time` jumping
+        // backward in the same muxing scenario desktop's own progress
+        // parsing documents (audio stream-copied alongside freshly
+        // encoded video) — clamp to the highest fraction seen so far,
+        // same fix, same reason.
+        var highest = 0f
+        // `executeWithArgumentsAsync` returns immediately — there's no
+        // synchronous "wait for it" method on the session, so a
+        // `CountDownLatch` released from the complete callback is what
+        // actually blocks this (already background-executor) thread
+        // until ffmpeg is done, before resolving/rejecting the invoke.
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var finishedSession: com.arthenica.ffmpegkit.FFmpegSession? = null
+        FFmpegKit.executeWithArgumentsAsync(
+          parsed.args,
+          { session ->
+            finishedSession = session
+            latch.countDown()
+          },
+          { },
+          { stats ->
+            val fraction = (stats.time / durationMs).toFloat().coerceIn(0f, 1f)
+            highest = maxOf(highest, fraction)
+            // `Channel.send` expects a `JSObject`, not a bare primitive —
+            // see `mobile.rs`'s `on_message`, which reads this same key.
+            parsed.progress.send(JSObject().apply { put("fraction", highest) })
+          },
+        )
+        latch.await()
+        val session = finishedSession ?: throw Exception("ffmpeg session never completed")
+        if (!ReturnCode.isSuccess(session.returnCode)) {
+          throw Exception("ffmpeg failed: ${session.allLogsAsString}")
+        }
+        invoke.resolve(JSObject())
+      } catch (ex: Exception) {
+        invoke.reject(ex.message ?: "failed to watermark video")
+      }
     }
   }
 }

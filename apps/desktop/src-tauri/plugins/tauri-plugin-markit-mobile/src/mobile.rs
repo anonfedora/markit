@@ -1,6 +1,7 @@
 use base64::Engine;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tauri::{
+    ipc::Channel,
     plugin::{PluginApi, PluginHandle},
     AppHandle, Runtime,
 };
@@ -93,6 +94,33 @@ struct NotifyBatchCompleteArgs {
 
 #[derive(Deserialize)]
 struct Empty {}
+
+#[derive(Serialize)]
+struct ProbeVideoArgs<'a> {
+    path: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProbeVideoResponse {
+    width: u32,
+    height: u32,
+    duration_secs: f64,
+    bitrate: Option<u64>,
+    has_audio: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WatermarkVideoArgs<'a> {
+    args: &'a [String],
+    /// Needed on the Kotlin side to turn FFmpegKit's statistics callback
+    /// (elapsed encoded time) into a 0.0-1.0 fraction — Rust already has
+    /// this from the `probeVideo` call `watermark_video`'s caller makes
+    /// first, so there's no reason to probe it a second time in Kotlin.
+    duration_secs: f64,
+    progress: Channel<f32>,
+}
 
 impl<R: Runtime> MarkitMobile<R> {
     /// Stages one picked `content://` URI into a real file at `dest_path`
@@ -213,6 +241,59 @@ impl<R: Runtime> MarkitMobile<R> {
             .run_mobile_plugin::<Empty>(
                 "showBatchCompleteNotification",
                 NotifyBatchCompleteArgs { succeeded, total },
+            )
+            .map_err(|e| crate::Error::PluginInvoke(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Reads a video's dimensions/duration/bitrate/audio-presence via
+    /// `FFprobeKit`, mirroring desktop's `Ffmpeg::probe` — but reading
+    /// `MediaInformation`'s typed fields directly instead of scraping
+    /// ffprobe's JSON output, since there's no subprocess/stdout here.
+    pub fn probe_video(&self, path: &str) -> crate::Result<markit_video::VideoInfo> {
+        let response = self
+            .0
+            .run_mobile_plugin::<ProbeVideoResponse>("probeVideo", ProbeVideoArgs { path })
+            .map_err(|e| crate::Error::PluginInvoke(e.to_string()))?;
+        Ok(markit_video::VideoInfo {
+            width: response.width,
+            height: response.height,
+            duration_secs: response.duration_secs,
+            bitrate: response.bitrate,
+            has_audio: response.has_audio,
+        })
+    }
+
+    /// Runs `FFmpegKit` with `args` (built by `markit_video::build_ffmpeg_args`
+    /// — the same pure argument logic desktop's subprocess path uses),
+    /// reporting progress as FFmpegKit's statistics callback fires. Blocks
+    /// until the session completes; `progress` may be called from a
+    /// different thread than the caller (FFmpegKit's callbacks run on its
+    /// own executor), which is why it takes `&dyn Fn` rather than
+    /// `impl FnMut`.
+    pub fn watermark_video(
+        &self,
+        args: &[String],
+        duration_secs: f64,
+        progress: Box<dyn Fn(f32) + Send + Sync>,
+    ) -> crate::Result<()> {
+        let channel = Channel::new(move |body| {
+            // Kotlin's `Channel.send` only accepts a `JSObject`, not a bare
+            // primitive — see the Kotlin side's `watermarkVideo`, which
+            // sends `{"fraction": <float>}`.
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
+                    if let Some(fraction) = value.get("fraction").and_then(|v| v.as_f64()) {
+                        progress(fraction as f32);
+                    }
+                }
+            }
+            Ok(())
+        });
+        self.0
+            .run_mobile_plugin::<Empty>(
+                "watermarkVideo",
+                WatermarkVideoArgs { args, duration_secs, progress: channel },
             )
             .map_err(|e| crate::Error::PluginInvoke(e.to_string()))?;
         Ok(())

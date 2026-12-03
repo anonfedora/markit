@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "markit-batch"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "markit-core",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "markit-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "markit-batch",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "markit-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2728,7 +2728,7 @@ dependencies = [
 
 [[package]]
 name = "markit-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "markit-video"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "markit-core",
@@ -4965,9 +4965,10 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-markit-mobile"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "markit-video",
  "serde",
  "serde_json",
  "tauri",

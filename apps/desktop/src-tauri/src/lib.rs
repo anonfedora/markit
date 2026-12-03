@@ -1,15 +1,23 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine;
 use markit_batch::{run_batch as run_batch_job, BatchConfig, BatchSummary, CancelHandle, JobEvent};
 use markit_core::{Placement, TextWatermark, WatermarkSource};
+#[cfg(not(target_os = "android"))]
 use markit_video::Ffmpeg;
+use markit_video::VideoBackend;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_dialog::DialogExt;
 #[cfg(target_os = "android")]
 use tauri::Manager;
 #[cfg(target_os = "android")]
 use tauri_plugin_markit_mobile::MarkitMobileExt;
+
+#[cfg(target_os = "android")]
+mod android_video;
+#[cfg(target_os = "android")]
+use android_video::AndroidFfmpegKit;
 
 /// Largest dimension a preview image is downscaled to before being sent to
 /// the frontend. Previews render in a few-hundred-pixel box, so there's no
@@ -52,8 +60,9 @@ pub fn image_preview_data_url(path: &Path) -> Result<String, String> {
 /// `export_files`'s `MediaStore` insert needs a MIME type. markit-batch's
 /// output for an image is always one of these (HEIC inputs are
 /// re-encoded to `.jpg` by `markit_core::watermark_file`, since there's
-/// no HEIC encoder here — see its doc comment) — video is deferred to v2,
-/// so there's no need to cover those extensions here yet.
+/// no HEIC encoder here — see its doc comment); video output keeps its
+/// original container extension (ffmpeg/FFmpegKit write to the same
+/// extension the staged input had).
 #[cfg(target_os = "android")]
 fn image_mime_type(path: &str) -> String {
     let ext = Path::new(path)
@@ -68,6 +77,12 @@ fn image_mime_type(path: &str) -> String {
         "tiff" | "tif" => "image/tiff",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "m4v" => "video/x-m4v",
         _ => "application/octet-stream",
     }
     .to_string()
@@ -243,13 +258,6 @@ const IMAGE_VIDEO_EXTS: &[&str] = &[
     "avi", "webm", "m4v",
 ];
 
-/// Android v1 is images-only — there's no ffmpeg (or any video pipeline at
-/// all) on Android, so a video picked there is guaranteed to fail later in
-/// the batch with an unhelpful "couldn't be read" rather than never being
-/// offered in the first place. Desktop keeps the full image+video list.
-#[cfg(target_os = "android")]
-const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tiff", "tif", "webp", "gif", "heic", "heif"];
-
 fn is_supported_media(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -323,8 +331,12 @@ pub fn sidecar_or_path(name: &str) -> String {
 }
 
 /// The batch-processing logic behind the `run_batch` command, factored out
-/// so it's callable (and testable) without a live `AppHandle`.
+/// so it's callable (and testable) without a live `AppHandle` — `app` is
+/// `None` on desktop and in tests (its `Ffmpeg` backend needs no app
+/// handle at all); Android's backend needs a real one, so `run_batch`
+/// always passes `Some` there.
 pub fn run_batch_sync(
+    app: Option<AppHandle>,
     inputs: Vec<PathBuf>,
     watermark: WatermarkSource,
     output_dir: PathBuf,
@@ -333,15 +345,23 @@ pub fn run_batch_sync(
     cancel: CancelHandle,
     on_event: impl Fn(JobEvent) + Send + Sync + 'static,
 ) -> Result<BatchSummary, String> {
+    #[cfg(target_os = "android")]
+    let video_backend: Arc<dyn VideoBackend> =
+        Arc::new(AndroidFfmpegKit(app.expect("Android's run_batch always passes an AppHandle")));
+    #[cfg(not(target_os = "android"))]
+    let video_backend: Arc<dyn VideoBackend> = {
+        let _ = &app;
+        Arc::new(Ffmpeg {
+            ffmpeg_bin: sidecar_or_path("ffmpeg"),
+            ffprobe_bin: sidecar_or_path("ffprobe"),
+        })
+    };
     let config = BatchConfig {
         watermark,
         placement,
         output_dir,
         jpeg_quality,
-        ffmpeg: Ffmpeg {
-            ffmpeg_bin: sidecar_or_path("ffmpeg"),
-            ffprobe_bin: sidecar_or_path("ffprobe"),
-        },
+        video_backend,
         ..BatchConfig::default()
     };
     run_batch_job(&inputs, &config, cancel, on_event)
@@ -371,14 +391,9 @@ async fn pick_watermark(app: AppHandle) -> Option<String> {
 
 #[tauri::command]
 async fn pick_inputs(app: AppHandle) -> Vec<String> {
-    #[cfg(target_os = "android")]
-    let (label, exts) = ("Images", IMAGE_EXTS);
-    #[cfg(not(target_os = "android"))]
-    let (label, exts) = ("Images & videos", IMAGE_VIDEO_EXTS);
-
     app.dialog()
         .file()
-        .add_filter(label, exts)
+        .add_filter("Images & videos", IMAGE_VIDEO_EXTS)
         .blocking_pick_files()
         .map(|paths| paths.into_iter().map(|p| p.to_string()).collect())
         .unwrap_or_default()
@@ -565,11 +580,13 @@ async fn run_batch(
         std::sync::Arc::new(std::sync::atomic::AtomicU32::new(stage_failures.len() as u32));
 
     let emit_app = app.clone();
+    let batch_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking({
         #[cfg(target_os = "android")]
         let done_count = done_count.clone();
         move || {
             run_batch_sync(
+                Some(batch_app),
                 inputs,
                 watermark,
                 output_dir,

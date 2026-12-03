@@ -251,7 +251,7 @@ export default function AndroidApp() {
         ).filter((u): u is string => Boolean(u));
         const batch: RecentBatch = {
           id: newId(),
-          name: `${result.succeeded} photo${result.succeeded === 1 ? "" : "s"}`,
+          name: `${result.succeeded} file${result.succeeded === 1 ? "" : "s"}`,
           thumbDataUrls,
           total: result.total,
           succeeded: result.succeeded,

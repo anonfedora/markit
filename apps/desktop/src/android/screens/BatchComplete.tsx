@@ -80,7 +80,7 @@ export function BatchComplete({
           <CheckIcon width={28} height={28} />
         </div>
         <h1 className="type-display" style={{ margin: 0 }}>
-          {summary.succeeded} photos ready
+          {summary.succeeded} file{summary.succeeded === 1 ? "" : "s"} ready
         </h1>
         <p className="type-body" style={{ margin: 0, color: "var(--text2)" }}>
           {batchName}
