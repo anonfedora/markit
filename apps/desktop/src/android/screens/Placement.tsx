@@ -161,7 +161,7 @@ export function PlacementScreen({
               label="Size"
               valueLabel={`${Math.round(placement.scale * 100)}%`}
               min={0.1}
-              max={0.4}
+              max={0.6}
               step={0.01}
               value={placement.scale}
               onChange={(v) => setPlacement((p) => ({ ...p, scale: v }))}
